@@ -142,29 +142,16 @@ final class TimerTimeInput: NSStackView {
     let hours: TimerNumberInput
     let minutes: TimerNumberInput
     let kind: ClockTimerInput
-    private(set) var remainingSeconds: TimeInterval = 0
-    private var targetDatePrefix = ""
-    private var targetSecondsSuffix = ""
-    private var draft: TimerDraft?
-    private var displayedDraft: (text: String, hours: Int, minutes: Int)?
-    private var oversizedDuration: TimeInterval?
-    var hasExplicitTargetDate: Bool { !targetDatePrefix.isEmpty }
-    var targetDetail: String? {
-        guard kind == .targetTime, hasExplicitTargetDate || !targetSecondsSuffix.isEmpty else { return nil }
-        return targetDatePrefix + String(format: "%02d:%02d", hours.value, minutes.value) + targetSecondsSuffix
-    }
-    var preservedDuration: TimeInterval? {
-        guard let displayedDraft, hours.value == displayedDraft.hours,
-              minutes.value == displayedDraft.minutes else { return nil }
-        return oversizedDuration
-    }
+    private var input: String?
+    private var displayedInput: (text: String, hours: Int, minutes: Int)?
     var onChange: ((String) -> Void)?
     var onSubmit: (() -> Void)?
 
     init(kind: ClockTimerInput) {
         self.kind = kind
-        hours = TimerNumberInput(unit: "h", maximum: kind == .duration ? 9_999 : 23, minimumDigits: kind == .duration ? 1 : 2, accessibilityLabel: "小时")
-        minutes = TimerNumberInput(unit: "min", maximum: kind == .duration ? 9_999 : 59, minimumDigits: kind == .duration ? 1 : 2, accessibilityLabel: "分钟")
+        let maximum = TimerInputParser.maximumDurationFieldValue
+        hours = TimerNumberInput(unit: "h", maximum: kind == .duration ? maximum : 23, minimumDigits: kind == .duration ? 1 : 2, accessibilityLabel: "小时")
+        minutes = TimerNumberInput(unit: "min", maximum: kind == .duration ? maximum : 59, minimumDigits: kind == .duration ? 1 : 2, accessibilityLabel: "分钟")
         super.init(frame: .zero)
         orientation = .horizontal
         distribution = .fillEqually
@@ -189,37 +176,23 @@ final class TimerTimeInput: NSStackView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(draft: TimerDraft) {
-        self.draft = draft
+    func update(input: String) {
+        self.input = input
         updateFields()
     }
 
     private func updateFields() {
-        guard let draft, hours.field.currentEditor() == nil, minutes.field.currentEditor() == nil else { return }
-        var hour = 0
-        var minute = 0
+        guard let input, hours.field.currentEditor() == nil, minutes.field.currentEditor() == nil else { return }
+        let hour: Int
+        let minute: Int
         if kind == .targetTime {
-            targetDatePrefix = ""
-            targetSecondsSuffix = ""
-            let parts = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ")
-            let time = (parts.last ?? "").split(separator: ":", omittingEmptySubsequences: false)
-            if (time.count == 2 || time.count == 3), let targetHour = Int(time[0]), let targetMinute = Int(time[1]),
-               (0...23).contains(targetHour), (0...59).contains(targetMinute) {
-                hour = targetHour
-                minute = targetMinute
-                targetDatePrefix = parts.count == 2 ? String(parts[0]) + " " : ""
-                targetSecondsSuffix = time.count == 3 ? ":" + String(time[2]) : ""
-            }
+            (hour, minute) = (try? TimerInputParser.targetTime(input)) ?? (0, 0)
         } else {
-            let seconds = (try? TimerInputParser.duration(draft.text)) ?? 0
-            let whole = Int(seconds)
-            remainingSeconds = seconds.truncatingRemainder(dividingBy: 60)
-            hour = min(9_999, whole / 3600)
-            let remainingMinutes = (whole - hour * 3600) / 60
-            minute = min(9_999, remainingMinutes)
-            oversizedDuration = remainingMinutes > minute ? seconds : nil
+            let seconds = Int((try? TimerInputParser.duration(input)) ?? 0)
+            hour = min(TimerInputParser.maximumDurationFieldValue, seconds / 3600)
+            minute = (seconds - hour * 3600) / 60
         }
-        displayedDraft = (draft.originalInput, hour, minute)
+        displayedInput = (input, hour, minute)
         hours.update(value: hour)
         minutes.update(value: minute)
     }
@@ -230,29 +203,21 @@ final class TimerTimeInput: NSStackView {
     }
 
     func commit() {
-        guard let draft else { return }
+        guard let input else { return }
         let hour = hours.value
         let minute = minutes.value
-        let input: String
-        if let displayedDraft, hour == displayedDraft.hours, minute == displayedDraft.minutes {
-            input = displayedDraft.text
+        let text: String
+        if let displayedInput, hour == displayedInput.hours, minute == displayedInput.minutes {
+            text = displayedInput.text
         } else if kind == .targetTime {
             guard (0...23).contains(hour), (0...59).contains(minute) else { return }
-            let text = targetDatePrefix + String(format: "%02d:%02d", hour, minute) + targetSecondsSuffix
-            input = draft.input(replacingTextWith: text)
+            text = String(format: "%02d:%02d", hour, minute)
         } else {
-            let total = min(TimerInputParser.maximumDuration, Double(hour) * 3600 + Double(minute) * 60 + remainingSeconds)
-            input = draft.input(replacingTextWith: "\(total)秒")
+            let total = TimeInterval(hour * 3600 + minute * 60)
+            text = "\(total)秒"
         }
-        if input != draft.originalInput { onChange?(input) }
+        if text != input { onChange?(text) }
         DispatchQueue.main.async { [weak self] in self?.updateFields() }
-    }
-
-    func useNextTargetTime() {
-        guard kind == .targetTime, hasExplicitTargetDate else { return }
-        targetDatePrefix = ""
-        displayedDraft = nil
-        commit()
     }
 
     private func hourTextChanged(_ text: String) {

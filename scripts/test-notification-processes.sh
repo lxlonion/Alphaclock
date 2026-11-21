@@ -16,7 +16,7 @@ swiftc -emit-library -emit-module -module-name ClockCore \
     -o "$TEMP_DIR/libClockCore.dylib"
 swiftc -I "$TEMP_DIR" -L "$TEMP_DIR" -lClockCore -Xlinker -rpath -Xlinker "$TEMP_DIR" \
     "$PROJECT_DIR/Sources/FloatingClock/TimerCoordinator.swift" "$PROJECT_DIR/Tests/NotificationProcessChecks/main.swift" -o "$TEMP_DIR/check"
-for scenario in pause delete keep legacy-pause legacy-delete observed-pause observed-delete \
+for scenario in pause delete keep unindexed-pause unindexed-delete observed-pause observed-delete \
     duration-reanchor target-adopt same-delivered new-same-time new-next-day delete-delivered; do
     archive="$TEMP_DIR/$scenario.plist"
     if ! uuid="$(uuidgen)" || [[ -z "$uuid" ]]; then

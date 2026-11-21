@@ -14,16 +14,14 @@ private final class FakeNotificationCenter: TimerNotificationCenter {
     var removed: [String] = []
     var deliveredIDs: [String] = []
     var deliveredRequests: [String: UNNotificationRequest] = [:]
-    var deliveredDate = Date()
     var afterDelivered: (() -> Void)?
     var delayDelivered = false
-    var deliveredCallback: (([TimerDeliveredNotification]) -> Void)?
+    var deliveredCallback: (([UNNotificationRequest]) -> Void)?
     func pending(_ completion: @escaping ([UNNotificationRequest]) -> Void) { pendingCallback = completion }
-    func delivered(_ completion: @escaping ([TimerDeliveredNotification]) -> Void) {
+    func delivered(_ completion: @escaping ([UNNotificationRequest]) -> Void) {
         if delayDelivered { deliveredCallback = completion; return }
         completion(deliveredIDs.map { id in
-            let request = deliveredRequests[id] ?? requests[id] ?? UNNotificationRequest(identifier: id, content: UNMutableNotificationContent(), trigger: nil)
-            return TimerDeliveredNotification(request: request, date: deliveredDate)
+            deliveredRequests[id] ?? requests[id] ?? UNNotificationRequest(identifier: id, content: UNMutableNotificationContent(), trigger: nil)
         })
         afterDelivered?()
     }
@@ -61,14 +59,25 @@ final class TimerNotificationsTests: XCTestCase {
         return timer
     }
 
-    private func oldRequest(_ timer: ClockTimer, offset: TimeInterval = 0) -> UNNotificationRequest {
+    private func intervalRequest(_ timer: ClockTimer, body: String? = nil) -> UNNotificationRequest {
+        let deadline = timer.deadline!
         let content = UNMutableNotificationContent()
-        content.body = "10分00秒 的倒计时已结束。"
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: timer.deadline!.timeIntervalSinceNow + offset, repeats: false)
+        let duration = TimerDisplayFormat.hoursMinutes.string(seconds: timer.duration, countingDown: true)
+        content.body = body ?? "\(duration) 的倒计时已结束。"
+        content.userInfo = ["FloatingClock.deadline.v1": deadline.timeIntervalSince1970,
+                            "FloatingClock.kind.v1": timer.inputKind.rawValue,
+                            "FloatingClock.occurrence.v1": timer.notificationOccurrenceID!.uuidString]
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, deadline.timeIntervalSinceNow), repeats: false)
         return UNNotificationRequest(identifier: "FloatingClock.timer.\(timer.id.uuidString).\(UUID().uuidString)", content: content, trigger: trigger)
     }
 
-    func testCanceledLegacyRequestIsRemovedBeforeDelayedDeliveredQuery() throws {
+    private func withoutOccurrence(_ request: UNNotificationRequest) -> UNNotificationRequest {
+        let content = request.content.mutableCopy() as! UNMutableNotificationContent
+        content.userInfo.removeValue(forKey: "FloatingClock.occurrence.v1")
+        return UNNotificationRequest(identifier: request.identifier, content: content, trigger: request.trigger)
+    }
+
+    func testCanceledUnindexedRequestIsRemovedBeforeDelayedDeliveredQuery() throws {
         for deleting in [false, true] {
             let suite = "FloatingClock.delivered-delay.\(UUID())"
             let defaults = UserDefaults(suiteName: suite)!
@@ -78,7 +87,7 @@ final class TimerNotificationsTests: XCTestCase {
             store.save([timer])
             let center = FakeNotificationCenter()
             center.delayDelivered = true
-            let old = oldRequest(timer)
+            let old = intervalRequest(timer)
             center.requests[old.identifier] = old
             let scheduler = TimerNotifications(center: center)
             let coordinator = TimerCoordinator(store: store, notifications: scheduler)
@@ -101,7 +110,7 @@ final class TimerNotificationsTests: XCTestCase {
         let store = ClockTimerStore(defaults: defaults)
         store.save([timer])
         let center = FakeNotificationCenter()
-        let old = oldRequest(timer)
+        let old = intervalRequest(timer)
         center.requests[old.identifier] = old
         do {
             let scheduler = TimerNotifications(center: center)
@@ -131,7 +140,7 @@ final class TimerNotificationsTests: XCTestCase {
             secondDefaults.removePersistentDomain(forName: secondSuite)
         }
         let timer = try running()
-        let request = oldRequest(timer)
+        let request = intervalRequest(timer)
         let first = ClockTimerStore(defaults: firstDefaults)
         first.saveNotificationRequestIndex([timer.id.uuidString: [timer.notificationOccurrenceID!.uuidString: [request.identifier]]])
         let center = FakeNotificationCenter()
@@ -148,12 +157,12 @@ final class TimerNotificationsTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         var timer = try running()
-        let old = oldRequest(timer)
+        let old = intervalRequest(timer)
         let store = ClockTimerStore(defaults: defaults)
         store.saveNotificationRequestIndex([timer.id.uuidString: [timer.notificationOccurrenceID!.uuidString: [old.identifier]]])
         timer.pause(at: Date())
         timer.resume(at: Date())
-        let current = oldRequest(timer)
+        let current = intervalRequest(timer)
         let center = FakeNotificationCenter()
         center.requests[old.identifier] = old
         center.requests[current.identifier] = current
@@ -202,11 +211,11 @@ final class TimerNotificationsTests: XCTestCase {
         }
     }
 
-    func testLegacyCancellationDefersQuitUntilSnapshotWithoutRemovingOtherTimers() throws {
+    func testUnindexedCancellationDefersQuitUntilSnapshotWithoutRemovingOtherTimers() throws {
         let timer = try running()
         let other = try running()
-        let old = oldRequest(timer)
-        let unrelated = oldRequest(other)
+        let old = intervalRequest(timer)
+        let unrelated = intervalRequest(other)
         let center = FakeNotificationCenter()
         center.requests[old.identifier] = old
         center.requests[unrelated.identifier] = unrelated
@@ -238,7 +247,7 @@ final class TimerNotificationsTests: XCTestCase {
 
     func testStopResumeDuringRecoveryWaitsForReplacementBeforeQuit() throws {
         var timer = try running()
-        let old = oldRequest(timer)
+        let old = intervalRequest(timer)
         let center = FakeNotificationCenter()
         center.requests[old.identifier] = old
         let scheduler = TimerNotifications(center: center)
@@ -263,11 +272,11 @@ final class TimerNotificationsTests: XCTestCase {
         XCTAssertNotNil(center.requests[replacement.identifier])
     }
 
-    func testLegacyReplacementAlreadyCommittedBeforeQuitDoesNotDuplicate() throws {
+    func testReplacementAlreadyCommittedBeforeQuitDoesNotDuplicate() throws {
         let timer = try running()
         let center = FakeNotificationCenter()
         center.commitsAtAdd = true
-        let old = oldRequest(timer)
+        let old = intervalRequest(timer, body: "needs replacement")
         center.requests[old.identifier] = old
         let scheduler = TimerNotifications(center: center)
         scheduler.beginRecovery()
@@ -299,11 +308,7 @@ final class TimerNotificationsTests: XCTestCase {
     func testRecoveryAdoptsMatchingRequestAndKeepsItWithoutAuthorization() throws {
         let timer = try running()
         let center = FakeNotificationCenter()
-        let legacy = oldRequest(timer)
-        let content = UNMutableNotificationContent()
-        content.body = legacy.content.body
-        content.userInfo = ["FloatingClock.deadline.v1": timer.deadline!.timeIntervalSince1970, "FloatingClock.kind.v1": timer.inputKind.rawValue, "FloatingClock.occurrence.v1": timer.notificationOccurrenceID!.uuidString]
-        let old = UNNotificationRequest(identifier: legacy.identifier, content: content, trigger: legacy.trigger)
+        let old = intervalRequest(timer)
         center.requests[old.identifier] = old
         let scheduler = TimerNotifications(center: center)
         scheduler.beginRecovery()
@@ -320,7 +325,7 @@ final class TimerNotificationsTests: XCTestCase {
     func testReplacementFailureRetainsOldRequestAndSuccessCleansIt() throws {
         let timer = try running()
         let center = FakeNotificationCenter()
-        let old = oldRequest(timer, offset: 30)
+        let old = intervalRequest(timer, body: "needs replacement")
         center.requests[old.identifier] = old
         let scheduler = TimerNotifications(center: center)
         scheduler.beginRecovery()
@@ -343,7 +348,7 @@ final class TimerNotificationsTests: XCTestCase {
     func testCancelBeforeRecoveryAndLateAddDoNotLeaveNotifications() throws {
         let timer = try running()
         let center = FakeNotificationCenter()
-        let old = oldRequest(timer, offset: 30)
+        let old = intervalRequest(timer, body: "needs replacement")
         center.requests[old.identifier] = old
         let scheduler = TimerNotifications(center: center)
         scheduler.beginRecovery()
@@ -363,28 +368,27 @@ final class TimerNotificationsTests: XCTestCase {
 
     func testLateReplacementCallbackChecksWhetherOldRequestWasDelivered() throws {
         for oldWasDelivered in [false, true] {
-            let timer = try running()
+            var wall = Date()
+            var continuous: TimeInterval = 100
+            var timer = ClockTimer()
+            timer.input = "1.0秒"
+            try timer.start(at: wall)
             let center = FakeNotificationCenter()
-            let content = UNMutableNotificationContent()
-            content.body = "old"
-            let old = UNNotificationRequest(identifier: "FloatingClock.timer.\(timer.id.uuidString).\(UUID().uuidString)", content: content,
-                trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false))
+            let old = intervalRequest(timer, body: "needs replacement")
             center.requests[old.identifier] = old
-            let scheduler = TimerNotifications(center: center)
+            let scheduler = TimerNotifications(center: center, now: { wall }, continuousTime: { continuous })
             scheduler.beginRecovery()
             scheduler.schedule(timer) { _ in }
             scheduler.endRecovery()
             center.finishPending()
-            flush(); flush()
+            flush()
             XCTAssertNotNil(center.addCallback)
-            let passed = expectation(description: "old deadline passes")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { passed.fulfill() }
-            wait(for: [passed], timeout: 3)
+            wall = wall.addingTimeInterval(2)
+            continuous += 2
             if oldWasDelivered {
-                let deliveredContent = UNMutableNotificationContent()
-                deliveredContent.userInfo = ["FloatingClock.occurrence.v1": timer.notificationOccurrenceID!.uuidString]
-                center.deliveredRequests[old.identifier] = UNNotificationRequest(identifier: old.identifier, content: deliveredContent, trigger: old.trigger)
+                center.deliveredRequests[old.identifier] = old
                 center.deliveredIDs = [old.identifier]
+                center.requests[old.identifier] = nil
             }
             center.finishAdd()
             flush(); flush()
@@ -395,11 +399,11 @@ final class TimerNotificationsTests: XCTestCase {
     func testDueRequestSurvivesRecoveryUntilExplicitRemoval() throws {
         let timer = try running()
         let center = FakeNotificationCenter()
-        let old = oldRequest(timer)
+        let old = intervalRequest(timer)
         center.requests[old.identifier] = old
         let scheduler = TimerNotifications(center: center)
         scheduler.beginRecovery()
-        scheduler.preserveDueNotification(timer.id)
+        scheduler.preserveDueNotification(timer)
         scheduler.endRecovery()
         center.finishPending()
         flush()
@@ -411,7 +415,7 @@ final class TimerNotificationsTests: XCTestCase {
     func testQuittingBeforeRecoveryLeavesOldRequestIntact() throws {
         let timer = try running()
         let center = FakeNotificationCenter()
-        let old = oldRequest(timer)
+        let old = intervalRequest(timer)
         center.requests[old.identifier] = old
         var scheduler: TimerNotifications? = TimerNotifications(center: center)
         scheduler!.beginRecovery()
@@ -485,10 +489,10 @@ final class TimerNotificationsTests: XCTestCase {
         let start = calendar.date(bySettingHour: 23, minute: 50, second: 0, of: Date().addingTimeInterval(86400))!
         var timer = ClockTimer()
         timer.inputKind = .targetTime
-        timer.input = "23:59:30"
+        timer.input = "23:59"
         try timer.start(at: start, calendar: calendar)
         timer.pause(at: start.addingTimeInterval(60))
-        timer.resume(at: start.addingTimeInterval(1200))
+        timer.resume(at: start.addingTimeInterval(1230))
         scheduler.schedule(timer) { _ in }
         flush()
         let formatter = DateFormatter()
@@ -496,6 +500,9 @@ final class TimerNotificationsTests: XCTestCase {
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         XCTAssertTrue(center.added!.content.body.contains(formatter.string(from: timer.deadline!)))
         XCTAssertEqual(calendar.component(.hour, from: timer.deadline!), 0)
+        let trigger = try XCTUnwrap(center.added?.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertEqual(trigger.dateComponents.second, 30)
+        XCTAssertEqual(trigger.nextTriggerDate(), timer.deadline)
     }
 
     func testCancelRemovesAlreadyCommittedAddBeforeCallback() throws {
@@ -514,10 +521,10 @@ final class TimerNotificationsTests: XCTestCase {
         XCTAssertNil(center.requests[id])
     }
 
-    func testLegacyIntervalWithoutMetadataIsReplacedEvenIfQueryLooksMatching() throws {
+    func testIntervalWithoutOccurrenceIsReplacedEvenIfOtherMetadataMatches() throws {
         let timer = try running()
         let center = FakeNotificationCenter()
-        let old = oldRequest(timer)
+        let old = withoutOccurrence(intervalRequest(timer))
         center.requests[old.identifier] = old
         let scheduler = TimerNotifications(center: center)
         scheduler.beginRecovery()
@@ -529,12 +536,13 @@ final class TimerNotificationsTests: XCTestCase {
         XCTAssertNotNil(center.requests[old.identifier])
         XCTAssertEqual(center.added?.content.userInfo["FloatingClock.deadline.v1"] as? Double,
                        timer.deadline!.timeIntervalSince1970)
+        XCTAssertEqual(center.added?.content.userInfo["FloatingClock.occurrence.v1"] as? String, timer.notificationOccurrenceID?.uuidString)
     }
 
     func testRecoveryStopThenResumeCancelsOldRequestBeforeNewOne() throws {
         var timer = try running()
         let center = FakeNotificationCenter()
-        let old = oldRequest(timer)
+        let old = intervalRequest(timer)
         center.requests[old.identifier] = old
         let scheduler = TimerNotifications(center: center)
         scheduler.beginRecovery()
@@ -560,15 +568,13 @@ final class TimerNotificationsTests: XCTestCase {
             var wall = Date()
             var continuous: TimeInterval = 100
             var timer = ClockTimer()
-            timer.input = "5s"
+            timer.input = "5.0秒"
             try timer.start(at: wall.addingTimeInterval(-4))
             let center = FakeNotificationCenter()
             center.delayAuthorization = true
-            let old = oldRequest(timer)
+            let old = intervalRequest(timer, body: "needs replacement")
             center.requests[old.identifier] = old
-            let currentContent = UNMutableNotificationContent()
-            currentContent.userInfo = ["FloatingClock.occurrence.v1": timer.notificationOccurrenceID!.uuidString]
-            center.deliveredRequests[old.identifier] = UNNotificationRequest(identifier: old.identifier, content: currentContent, trigger: old.trigger)
+            center.deliveredRequests[old.identifier] = old
             let scheduler = TimerNotifications(center: center, now: { wall }, continuousTime: { continuous })
             scheduler.beginRecovery()
             scheduler.schedule(timer) { _ in }
@@ -596,25 +602,26 @@ final class TimerNotificationsTests: XCTestCase {
         for paused in [false, true] {
             let now = Date()
             var timer = ClockTimer()
-            timer.input = "1s"
+            timer.input = "1.0秒"
             try timer.start(at: now.addingTimeInterval(-2))
+            let current = intervalRequest(timer)
+            let missingOccurrence = withoutOccurrence(intervalRequest(timer))
             if paused { timer.pause(at: now) } else { timer.finishIfNeeded(at: now) }
             let suite = "FloatingClock.notification-overtime.\(UUID())"
             let defaults = UserDefaults(suiteName: suite)!
             defer { defaults.removePersistentDomain(forName: suite) }
             let store = ClockTimerStore(defaults: defaults)
             store.save([timer])
-            let content = UNMutableNotificationContent()
-            let old = UNNotificationRequest(identifier: "FloatingClock.timer.\(timer.id.uuidString).\(UUID().uuidString)", content: content,
-                trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false))
             let center = FakeNotificationCenter()
-            center.requests[old.identifier] = old
+            center.requests[current.identifier] = current
+            center.requests[missingOccurrence.identifier] = missingOccurrence
             let scheduler = TimerNotifications(center: center, now: { now })
             let coordinator = TimerCoordinator(store: store, notifications: scheduler)
             coordinator.restore(at: now)
             center.finishPending()
             flush()
-            XCTAssertNotNil(center.requests[old.identifier])
+            XCTAssertNotNil(center.requests[current.identifier])
+            XCTAssertNil(center.requests[missingOccurrence.identifier])
         }
     }
 
@@ -641,60 +648,57 @@ final class TimerNotificationsTests: XCTestCase {
         XCTAssertNotEqual(timer.notificationOccurrenceID, resumed)
     }
 
-    func testOldDeliveredOccurrenceDoesNotSuppressNewRunWithSameTargetDeadline() throws {
-        for legacy in [false, true] {
-        let now = Date()
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        let start = calendar.startOfDay(for: now.addingTimeInterval(86400))
-        var timer = ClockTimer()
-        timer.inputKind = .targetTime
-        timer.input = "18:40"
-        try timer.start(at: start, calendar: calendar)
-        let oldOccurrence = try XCTUnwrap(timer.notificationOccurrenceID)
-        let deadline = try XCTUnwrap(timer.deadline)
-        timer.reset()
-        try timer.start(at: start, calendar: calendar)
-        XCTAssertEqual(timer.deadline, deadline)
-        XCTAssertNotEqual(timer.notificationOccurrenceID, oldOccurrence)
-        let center = FakeNotificationCenter()
-        center.delayAuthorization = true
-        let identifier = "FloatingClock.timer.\(timer.id.uuidString).\(UUID().uuidString)"
-        let oldContent = UNMutableNotificationContent()
-        oldContent.body = "已到达设定时间 18:40。"
-        if !legacy { oldContent.userInfo = ["FloatingClock.occurrence.v1": oldOccurrence.uuidString] }
-        center.deliveredDate = deadline
-        center.deliveredRequests[identifier] = UNNotificationRequest(identifier: identifier, content: oldContent, trigger: nil)
-        center.deliveredIDs = [identifier]
-        var wall = start
-        let scheduler = TimerNotifications(center: center, now: { wall })
-        scheduler.beginRecovery()
-        scheduler.schedule(timer) { _ in }
-        scheduler.endRecovery()
-        center.finishPending()
-        flush()
-        wall = deadline.addingTimeInterval(1)
-        center.authorizationCallback?(true, nil)
-        flush()
-        XCTAssertNotNil(center.added)
-        XCTAssertNil(center.added?.trigger)
+    func testDeliveredWithoutCurrentOccurrenceDoesNotSuppressNewRunAtSameTargetTime() throws {
+        for hasOldOccurrence in [false, true] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            let start = calendar.startOfDay(for: Date().addingTimeInterval(86400))
+            var timer = ClockTimer()
+            timer.inputKind = .targetTime
+            timer.input = "18:40"
+            try timer.start(at: start, calendar: calendar)
+            let oldOccurrence = try XCTUnwrap(timer.notificationOccurrenceID)
+            let deadline = try XCTUnwrap(timer.deadline)
+            timer.reset()
+            try timer.start(at: start, calendar: calendar)
+            XCTAssertEqual(timer.deadline, deadline)
+            XCTAssertNotEqual(timer.notificationOccurrenceID, oldOccurrence)
+            let center = FakeNotificationCenter()
+            center.delayAuthorization = true
+            let identifier = "FloatingClock.timer.\(timer.id.uuidString).\(UUID().uuidString)"
+            let oldContent = UNMutableNotificationContent()
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd HH:mm"
+            oldContent.body = "已到达设定时间 \(formatter.string(from: deadline))。"
+            oldContent.userInfo = ["FloatingClock.deadline.v1": deadline.timeIntervalSince1970,
+                                   "FloatingClock.kind.v1": timer.inputKind.rawValue]
+            if hasOldOccurrence { oldContent.userInfo["FloatingClock.occurrence.v1"] = oldOccurrence.uuidString }
+            center.deliveredRequests[identifier] = UNNotificationRequest(identifier: identifier, content: oldContent, trigger: nil)
+            center.deliveredIDs = [identifier]
+            var wall = start
+            let scheduler = TimerNotifications(center: center, now: { wall })
+            scheduler.beginRecovery()
+            scheduler.schedule(timer) { _ in }
+            scheduler.endRecovery()
+            center.finishPending()
+            flush()
+            wall = deadline.addingTimeInterval(1)
+            center.authorizationCallback?(true, nil)
+            flush()
+            XCTAssertNotNil(center.added)
+            XCTAssertNil(center.added?.trigger)
         }
     }
 
     func testSameOccurrencePendingSurvivesWallReanchorAndOldDelivered() throws {
         let originalTimer = try running()
-        let original = oldRequest(originalTimer)
+        let current = intervalRequest(originalTimer)
         var record = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(originalTimer)) as? [String: Any])
         record["startedAt"] = try XCTUnwrap(record["startedAt"] as? Double) + 3600
         let timer = try JSONDecoder().decode(ClockTimer.self, from: JSONSerialization.data(withJSONObject: record))
         XCTAssertEqual(timer.notificationOccurrenceID, originalTimer.notificationOccurrenceID)
         let center = FakeNotificationCenter()
-        let content = UNMutableNotificationContent()
-        content.body = original.content.body
-        content.userInfo = ["FloatingClock.deadline.v1": timer.deadline!.addingTimeInterval(-3600).timeIntervalSince1970,
-                            "FloatingClock.kind.v1": "duration",
-                            "FloatingClock.occurrence.v1": timer.notificationOccurrenceID!.uuidString]
-        let current = UNNotificationRequest(identifier: original.identifier, content: content, trigger: original.trigger)
         center.requests[current.identifier] = current
         let oldID = "FloatingClock.timer.\(timer.id.uuidString).\(UUID().uuidString)"
         let oldContent = UNMutableNotificationContent()
@@ -711,66 +715,17 @@ final class TimerNotificationsTests: XCTestCase {
         XCTAssertNotNil(center.requests[current.identifier])
     }
 
-    func testLegacyArchiveMigratesAndOnlyCredibleDueDeliverySuppresses() throws {
-        for credible in [false, true] {
-            let start = Date()
-            var timer = ClockTimer()
-            timer.input = "5s"
-            try timer.start(at: start)
-            var record = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(timer)) as? [String: Any])
-            record.removeValue(forKey: "notificationOccurrenceID")
-            record.removeValue(forKey: "legacyNotificationDeadline")
-            let suite = "FloatingClock.legacy-notification.\(UUID())"
-            let defaults = UserDefaults(suiteName: suite)!
-            defer { defaults.removePersistentDomain(forName: suite) }
-            defaults.set(try JSONSerialization.data(withJSONObject: [record]), forKey: "FloatingClock.timers.v1")
-            let center = FakeNotificationCenter()
-            center.delayAuthorization = true
-            let old = oldRequest(timer)
-            let content = UNMutableNotificationContent()
-            content.body = credible ? "00分05秒 的倒计时已结束。" : "old unrelated notification"
-            center.deliveredRequests[old.identifier] = UNNotificationRequest(identifier: old.identifier, content: content, trigger: old.trigger)
-            center.deliveredIDs = [old.identifier]
-            center.deliveredDate = timer.deadline!
-            var wall = start
-            var continuous: TimeInterval = 100
-            let scheduler = TimerNotifications(center: center, now: { wall }, continuousTime: { continuous })
-            let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: scheduler)
-            coordinator.restore(at: start)
-            XCTAssertNotNil(coordinator.timers[0].notificationOccurrenceID)
-            XCTAssertEqual(coordinator.timers[0].legacyNotificationDeadline, timer.deadline)
-            center.finishPending()
-            flush()
-            wall = start.addingTimeInterval(6)
-            continuous += 6
-            center.authorizationCallback?(true, nil)
-            flush()
-            XCTAssertEqual(center.added == nil, credible)
-            let reloaded = ClockTimerStore(defaults: defaults).load()[0]
-            XCTAssertEqual(reloaded.notificationOccurrenceID, coordinator.timers[0].notificationOccurrenceID)
-        }
-    }
-
-    func testCrediblePendingFiresAfterDeliveredSnapshotWithoutImmediateDuplicate() throws {
-        for legacy in [false, true] {
+    func testPendingProtectsAgainstImmediateDuplicateOnlyForSameOccurrence() throws {
+        for hasOccurrence in [false, true] {
             var wall = Date()
             var continuous: TimeInterval = 100
             var timer = ClockTimer()
-            timer.input = "5s"
+            timer.input = "5.0秒"
             try timer.start(at: wall.addingTimeInterval(-4))
-            if legacy {
-                var record = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(timer)) as? [String: Any])
-                record.removeValue(forKey: "notificationOccurrenceID")
-                timer = try JSONDecoder().decode(ClockTimer.self, from: JSONSerialization.data(withJSONObject: record))
-                timer.prepareNotificationOccurrence()
-            }
             let center = FakeNotificationCenter()
             center.delayAuthorization = true
-            let old = oldRequest(timer)
-            let content = UNMutableNotificationContent()
-            content.body = legacy ? "00分05秒 的倒计时已结束。" : "needs replacement"
-            if !legacy { content.userInfo = ["FloatingClock.occurrence.v1": timer.notificationOccurrenceID!.uuidString] }
-            let current = UNNotificationRequest(identifier: old.identifier, content: content, trigger: old.trigger)
+            let matching = intervalRequest(timer, body: "needs replacement")
+            let current = hasOccurrence ? matching : withoutOccurrence(matching)
             center.requests[current.identifier] = current
             let scheduler = TimerNotifications(center: center, now: { wall }, continuousTime: { continuous })
             scheduler.beginRecovery()
@@ -788,7 +743,8 @@ final class TimerNotificationsTests: XCTestCase {
             }
             center.authorizationCallback?(true, nil)
             flush()
-            XCTAssertNil(center.added)
+            XCTAssertEqual(center.added == nil, hasOccurrence)
+            XCTAssertNil(center.added?.trigger)
         }
     }
 

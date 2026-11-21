@@ -23,7 +23,8 @@ final class ClockTimerTests: XCTestCase {
 
     func testElapsedAndRecoveryUseSameBootOrWallFallback() throws {
         var timer = ClockTimer()
-        timer.input = "-30秒"
+        timer.mode = .elapsed
+        timer.input = "30.0秒"
         try timer.start(at: now, instant: TimerInstant(uptime: 100, bootID: "A"))
         timer = try JSONDecoder().decode(ClockTimer.self, from: JSONEncoder().encode(timer))
         XCTAssertEqual(timer.seconds(at: now.addingTimeInterval(5000), instant: TimerInstant(uptime: 125, bootID: "A")), 55)
@@ -39,7 +40,7 @@ final class ClockTimerTests: XCTestCase {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         var timer = ClockTimer()
         timer.inputKind = .targetTime
-        timer.input = "2030-01-01 12:00"
+        timer.input = "12:00"
         try timer.start(at: now, calendar: calendar, instant: TimerInstant(uptime: 100, bootID: "A"))
         let deadline = try XCTUnwrap(timer.deadline)
         XCTAssertEqual(timer.seconds(at: deadline.addingTimeInterval(-12), instant: TimerInstant(uptime: 101, bootID: "A")), 12)
@@ -57,7 +58,7 @@ final class ClockTimerTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         var timer = ClockTimer()
         timer.inputKind = .targetTime
-        timer.input = "2030-01-01 12:06"
+        timer.input = "12:06"
         try timer.start(at: start, calendar: calendar)
         let rollback = start.addingTimeInterval(-60)
         XCTAssertEqual(timer.seconds(at: rollback), 420)
@@ -66,7 +67,7 @@ final class ClockTimerTests: XCTestCase {
         timer.pause(at: rollback)
         XCTAssertEqual(timer.seconds(at: start), 420)
         XCTAssertTrue(timer.isValid)
-        XCTAssertEqual(timer.input, "2030-01-01 12:06")
+        XCTAssertEqual(timer.input, "12:06")
         ClockTimerStore(defaults: defaults).save([timer])
         timer = try XCTUnwrap(ClockTimerStore(defaults: defaults).load().first)
         XCTAssertEqual(timer.seconds(at: start), 420)
@@ -76,7 +77,7 @@ final class ClockTimerTests: XCTestCase {
         XCTAssertEqual(timer.seconds(at: resume.addingTimeInterval(20)), 400)
         XCTAssertTrue(timer.finishIfNeeded(at: resume.addingTimeInterval(420)))
         timer.reset()
-        XCTAssertEqual(timer.input, "2030-01-01 12:06")
+        XCTAssertEqual(timer.input, "12:06")
     }
 
     func testTargetOvertimeAfterRollbackPauseAndResumeKeepsDisplayedZero() throws {
@@ -86,7 +87,7 @@ final class ClockTimerTests: XCTestCase {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         var timer = ClockTimer()
         timer.inputKind = .targetTime
-        timer.input = "2030-01-01 12:06"
+        timer.input = "12:06"
         try timer.start(at: start, calendar: calendar)
         XCTAssertTrue(timer.finishIfNeeded(at: start.addingTimeInterval(370)))
         XCTAssertEqual(timer.seconds(at: start.addingTimeInterval(370)), 10)
@@ -103,35 +104,35 @@ final class ClockTimerTests: XCTestCase {
         XCTAssertEqual(timer.seconds(at: start.addingTimeInterval(25)), 5)
     }
 
-    func testLegacyTargetArchiveStillUsesAbsoluteDeadlineAfterRollback() throws {
+    func testRunningTargetArchiveStillUsesAbsoluteDeadlineAfterRollback() throws {
         let formatter = ISO8601DateFormatter()
         let start = try XCTUnwrap(formatter.date(from: "2030-01-01T12:00:00Z"))
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         var timer = ClockTimer()
         timer.inputKind = .targetTime
-        timer.input = "2030-01-01 12:06"
+        timer.input = "12:06"
         try timer.start(at: start, calendar: calendar)
-        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(timer)) as? [String: Any])
-        legacy.removeValue(forKey: "continuousStart")
-        legacy.removeValue(forKey: "overtime")
-        let restored = try JSONDecoder().decode(ClockTimer.self, from: JSONSerialization.data(withJSONObject: legacy))
+        let restored = try JSONDecoder().decode(ClockTimer.self, from: JSONEncoder().encode(timer))
         XCTAssertTrue(restored.isValid)
         XCTAssertEqual(restored.seconds(at: start.addingTimeInterval(-60)), 420)
         XCTAssertEqual(restored.deadline, start.addingTimeInterval(360))
     }
 
-    func testDurationAcceptsLongMinutesMixedUnitsAndColonNotation() throws {
-        for text in ["90", "90分钟", "1小时30min", "1h 30m", "90:00", "1:30:00", "1.5小时"] {
+    func testDurationAcceptsUnsignedMinutesAndStoredWholeSeconds() throws {
+        for text in ["90", "5400秒", "5400.0秒"] {
             XCTAssertEqual(try TimerInputParser.duration(text), 5400, text)
         }
-        XCTAssertEqual(try TimerInputParser.duration("1分30秒"), 90)
+        XCTAssertEqual(try TimerInputParser.duration("90.0秒"), 90)
         XCTAssertEqual(try TimerInputParser.duration("0"), 0)
-        XCTAssertEqual(try TimerInputParser.duration("0.5"), 30)
+        let maximum = TimeInterval(9999 * 3600 + 9999 * 60)
+        XCTAssertEqual(try TimerInputParser.duration("\(maximum)秒"), maximum)
+        XCTAssertThrowsError(try TimerInputParser.duration("\(maximum + 1)秒"))
     }
 
-    func testDurationRejectsMalformedAndUnboundedValues() {
-        for text in ["", "abc", "1hgarbage", "-5", "1:60", "1:99:00", "NaN", "inf", "1e999", "1000000", "999999999999999:00", "1小时-1分钟"] {
+    func testDurationRejectsAlternateFormatsAndUnboundedValues() {
+        for text in ["", "abc", " 5", "-5", "+5", "−0", "90分钟", "1小时30min", "1h 30m", "90:00", "1:30:00",
+                     "5s", "0.5", "30.5秒", "0.00001秒", "NaN", "inf", "1e3", "1e3秒", "999998", "999999999999999999999"] {
             XCTAssertThrowsError(try TimerInputParser.duration(text), text)
         }
     }
@@ -154,7 +155,7 @@ final class ClockTimerTests: XCTestCase {
 
     func testOvertimeStopResumeAndResetPreserveOriginalInput() throws {
         var timer = ClockTimer()
-        timer.input = "1分钟"
+        timer.input = "60.0秒"
         try timer.start(at: now)
         timer.pause(at: now.addingTimeInterval(75))
         XCTAssertTrue(timer.isOvertime)
@@ -166,7 +167,7 @@ final class ClockTimerTests: XCTestCase {
         timer.reset()
         XCTAssertFalse(timer.isOvertime)
         XCTAssertTrue(timer.countsDown)
-        XCTAssertEqual(timer.input, "1分钟")
+        XCTAssertEqual(timer.input, "60.0秒")
         try timer.start(at: now)
         XCTAssertEqual(timer.deadline, now.addingTimeInterval(60))
     }
@@ -182,11 +183,9 @@ final class ClockTimerTests: XCTestCase {
         XCTAssertTrue(overtime.isOvertime)
         XCTAssertNil(overtime.deadline)
         XCTAssertEqual(overtime.seconds(at: now.addingTimeInterval(3660)), 3600)
-        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(timer)) as! [String: Any]
-        json.removeValue(forKey: "overtime")
-        let legacy = try JSONDecoder().decode(ClockTimer.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertFalse(legacy.isOvertime)
-        XCTAssertEqual(legacy.deadline, now.addingTimeInterval(60))
+        let countdown = try JSONDecoder().decode(ClockTimer.self, from: JSONEncoder().encode(timer))
+        XCTAssertFalse(countdown.isOvertime)
+        XCTAssertEqual(countdown.deadline, now.addingTimeInterval(60))
     }
 
     func testStoppingExactlyAtZeroKeepsOvertimePaused() throws {
@@ -201,9 +200,9 @@ final class ClockTimerTests: XCTestCase {
         XCTAssertEqual(timer.seconds(at: now.addingTimeInterval(21)), 1)
     }
 
-    func testNegativeZeroStartsElapsedAndStopResumePreservesElapsedTime() throws {
+    func testElapsedFromZeroAndStopResumePreservesElapsedTime() throws {
         var timer = ClockTimer()
-        timer.input = "-0"
+        timer.toggleMode()
         try timer.start(at: now)
         XCTAssertEqual(timer.mode, .elapsed)
         XCTAssertNil(timer.deadline)
@@ -237,9 +236,10 @@ final class ClockTimerTests: XCTestCase {
         XCTAssertEqual(timer.seconds(at: now), 0)
     }
 
-    func testElapsedCanStartFromNonzeroAndUnicodeMinus() throws {
+    func testElapsedCanStartFromNonzero() throws {
         var timer = ClockTimer()
-        timer.input = "−1小时30min"
+        timer.mode = .elapsed
+        timer.input = "5400.0秒"
         try timer.start(at: now)
         XCTAssertEqual(timer.mode, .elapsed)
         XCTAssertEqual(timer.seconds(at: now.addingTimeInterval(30)), 5430)
@@ -248,15 +248,14 @@ final class ClockTimerTests: XCTestCase {
         XCTAssertEqual(timer.seconds(at: now), 0)
     }
 
-    func testTargetTimeRollsToTomorrowAndExplicitPastDateFails() throws {
+    func testTargetTimeRollsToTomorrowAndRejectsAlternateFormats() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
         let formatter = ISO8601DateFormatter()
         let date = formatter.date(from: "2026-11-15T23:30:00+08:00")!
         XCTAssertEqual(try TimerInputParser.targetDate("00:15", now: date, calendar: calendar), formatter.date(from: "2026-11-16T00:15:00+08:00")!)
-        XCTAssertEqual(try TimerInputParser.targetDate("23:30:10", now: date, calendar: calendar).timeIntervalSince(date), 10)
-        XCTAssertEqual(try TimerInputParser.targetDate("2026-11-16 09:00", now: date, calendar: calendar), formatter.date(from: "2026-11-16T09:00:00+08:00")!)
-        for text in ["2026-11-14 09:00", "24:00", "12:60", "12:00:99", "2026-02-30 09:00"] {
+        XCTAssertEqual(try TimerInputParser.targetDate("23:30", now: date, calendar: calendar), date.addingTimeInterval(86_400))
+        for text in ["2026-11-16 09:00", "23:30:10", "24:00", "12:60", "7:00", " 07:00", "+07:00", "07:0", "7:"] {
             XCTAssertThrowsError(try TimerInputParser.targetDate(text, now: date, calendar: calendar), text)
         }
     }
@@ -265,15 +264,13 @@ final class ClockTimerTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
         let now = ISO8601DateFormatter().date(from: "2026-11-15T18:34:00+08:00")!
-        for input in ["18:40", "18:40:00", "2026-11-15 18:40"] {
-            var timer = ClockTimer()
-            timer.inputKind = .targetTime
-            timer.input = input
-            try timer.start(at: now, calendar: calendar)
-            XCTAssertEqual(timer.duration, 360, input)
-            XCTAssertEqual(timer.seconds(at: now), 360, input)
-            XCTAssertEqual(timer.deadline, now.addingTimeInterval(360), input)
-        }
+        var timer = ClockTimer()
+        timer.inputKind = .targetTime
+        timer.input = "18:40"
+        try timer.start(at: now, calendar: calendar)
+        XCTAssertEqual(timer.duration, 360)
+        XCTAssertEqual(timer.seconds(at: now), 360)
+        XCTAssertEqual(timer.deadline, now.addingTimeInterval(360))
     }
 
     func testSameDayTargetKeepsSecondsAndOnlyPassedTimesRollToTomorrow() throws {
@@ -289,7 +286,7 @@ final class ClockTimerTests: XCTestCase {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         var timer = ClockTimer()
         timer.inputKind = .targetTime
-        timer.input = "2030-01-01 12:00"
+        timer.input = "12:00"
         try timer.start(at: now, calendar: calendar)
         XCTAssertTrue(timer.isValid)
         XCTAssertEqual(timer.deadline, try TimerInputParser.targetDate(timer.input, now: now, calendar: calendar))
@@ -298,16 +295,11 @@ final class ClockTimerTests: XCTestCase {
         XCTAssertTrue(timer.isOvertime)
     }
 
-    func testDisplayFormatAndLegacyPreferenceMigration() throws {
+    func testDisplayFormat() {
         XCTAssertEqual(TimerDisplayFormat.totalMinutes.string(seconds: 5400, countingDown: true), "90分00秒")
         XCTAssertEqual(TimerDisplayFormat.hoursMinutes.string(seconds: 5400, countingDown: true), "1时30分00秒")
         XCTAssertEqual(TimerDisplayFormat.totalMinutes.string(seconds: 0, countingDown: false), "00分00秒")
         XCTAssertEqual(TimerDisplayFormat.totalMinutes.string(seconds: 59.9, countingDown: false), "00分59秒")
-        let legacy = try JSONDecoder().decode(ClockSettings.self, from: Data(#"{"transparency":63}"#.utf8))
-        XCTAssertEqual(legacy.timerDisplayFormat, .totalMinutes)
-        var settings = legacy
-        settings.timerDisplayFormat = .hoursMinutes
-        XCTAssertEqual(try JSONDecoder().decode(ClockSettings.self, from: JSONEncoder().encode(settings)), settings)
     }
 
     func testTimerStoreRestoresActiveTimersAndCapsAtThree() throws {

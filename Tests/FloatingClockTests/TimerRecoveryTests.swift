@@ -50,17 +50,17 @@ final class TimerRecoveryTests: XCTestCase {
         XCTAssertEqual(restarted.timers[0].seconds(at: wall, instant: TimerInstant(uptime: uptime, bootID: "A")), 5)
     }
 
-    func testLegacyAndNewBootRecoveryUseWallAnchor() throws {
+    func testMissingInstantAndNewBootRecoveryUseWallAnchor() throws {
         let suite = "FloatingClock.recovery.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        var legacy = ClockTimer()
-        legacy.input = "60秒"
-        try legacy.start(at: now)
+        var wallAnchored = ClockTimer()
+        wallAnchored.input = "60.0秒"
+        try wallAnchored.start(at: now)
         var oldBoot = ClockTimer()
         oldBoot.input = "60秒"
         try oldBoot.start(at: now, instant: TimerInstant(uptime: 100, bootID: "A"))
-        ClockTimerStore(defaults: defaults).save([legacy, oldBoot])
+        ClockTimerStore(defaults: defaults).save([wallAnchored, oldBoot])
         let scheduler = RecoveryNotifications()
         let wall = now.addingTimeInterval(20)
         let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: scheduler,
@@ -80,7 +80,7 @@ final class TimerRecoveryTests: XCTestCase {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         var timer = ClockTimer()
         timer.inputKind = .targetTime
-        timer.input = "2030-01-01 12:06"
+        timer.input = "12:06"
         try timer.start(at: start, calendar: calendar)
         ClockTimerStore(defaults: defaults).save([timer])
         let scheduler = RecoveryNotifications()
@@ -94,7 +94,7 @@ final class TimerRecoveryTests: XCTestCase {
         XCTAssertEqual(restarted.timers[0].seconds(at: start.addingTimeInterval(20)), 420)
         restarted.primaryAction(timer.id, at: start.addingTimeInterval(20))
         XCTAssertEqual(scheduler.scheduledTimers.last?.deadline, start.addingTimeInterval(440))
-        XCTAssertEqual(scheduler.scheduledTimers.last?.input, "2030-01-01 12:06")
+        XCTAssertEqual(scheduler.scheduledTimers.last?.input, "12:06")
         XCTAssertEqual(scheduler.scheduledTimers.last?.inputKind, .targetTime)
     }
 
@@ -114,11 +114,17 @@ final class TimerRecoveryTests: XCTestCase {
         let originalRecords = try JSONSerialization.jsonObject(with: JSONEncoder().encode([running, paused, third, fourth])) as! [[String: Any]]
         var invalidEnum = originalRecords[0]
         invalidEnum["state"] = "unknown"
+        var completed = originalRecords[2]
+        completed["state"] = "completed"
+        var missingRunningOccurrence = originalRecords[0]
+        missingRunningOccurrence.removeValue(forKey: "notificationOccurrenceID")
+        var missingPausedOccurrence = originalRecords[1]
+        missingPausedOccurrence.removeValue(forKey: "notificationOccurrenceID")
         var invalidState = originalRecords[1]
         invalidState["duration"] = -1
-        let archive = try JSONSerialization.data(withJSONObject: [invalidEnum, originalRecords[0], invalidState,
-                                                                   originalRecords[1], originalRecords[0],
-                                                                   originalRecords[2], originalRecords[3]])
+        let archive = try JSONSerialization.data(withJSONObject: [invalidEnum, missingRunningOccurrence, originalRecords[0],
+                                                                   invalidState, missingPausedOccurrence, originalRecords[1],
+                                                                   originalRecords[0], completed, originalRecords[2], originalRecords[3]])
         defaults.set(archive, forKey: key)
         let scheduler = RecoveryNotifications()
         var coordinator: TimerCoordinator? = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: scheduler)
@@ -127,6 +133,9 @@ final class TimerRecoveryTests: XCTestCase {
         XCTAssertEqual(scheduler.scheduled, [running.id])
         let recoveredRunning = try XCTUnwrap(coordinator!.timers.first)
         XCTAssertEqual(recoveredRunning.deadline, running.deadline)
+        XCTAssertEqual(recoveredRunning.notificationOccurrenceID, running.notificationOccurrenceID)
+        XCTAssertEqual(coordinator!.timers[1], paused)
+        XCTAssertEqual(coordinator!.timers[2], third)
         XCTAssertEqual(recoveredRunning.seconds(at: now.addingTimeInterval(20)), 5380)
         XCTAssertEqual(defaults.data(forKey: key), archive)
         coordinator!.remove(paused.id)
@@ -153,6 +162,29 @@ final class TimerRecoveryTests: XCTestCase {
         XCTAssertEqual(defaults.data(forKey: key), archive)
     }
 
+    func testRecordedCountdownUsesStoredTimingUntilAnUnsupportedInputIsEdited() throws {
+        let suite = "FloatingClock.recovery.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var timer = ClockTimer()
+        try timer.start(at: now)
+        timer.input = "5:00"
+        let store = ClockTimerStore(defaults: defaults)
+        store.save([timer])
+        let scheduler = RecoveryNotifications()
+        let coordinator = TimerCoordinator(store: store, notifications: scheduler)
+        coordinator.restore(at: now.addingTimeInterval(20))
+        XCTAssertEqual(coordinator.timers.first, timer)
+        XCTAssertEqual(scheduler.scheduledTimers.first?.deadline, now.addingTimeInterval(300))
+        coordinator.primaryAction(timer.id, at: now.addingTimeInterval(25))
+        coordinator.reset(timer.id)
+        coordinator.primaryAction(timer.id, at: now.addingTimeInterval(30))
+        XCTAssertEqual(coordinator.timers.first?.state, .idle)
+        XCTAssertEqual(coordinator.timers.first?.input, "5:00")
+        XCTAssertEqual(scheduler.scheduled, [timer.id])
+        XCTAssertNotNil(coordinator.errors[timer.id])
+    }
+
     func testMalformedArchiveAndSnapshotArePreservedOnSave() throws {
         let suite = "FloatingClock.recovery.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
@@ -170,7 +202,7 @@ final class TimerRecoveryTests: XCTestCase {
         XCTAssertTrue(defaults.dictionaryRepresentation().contains { $0.key.hasPrefix(recoveryKey + ".backup.") && ($0.value as? Data) == damagedSnapshot })
     }
 
-    func testHealthyLegacyArchiveContinuesUsingOriginalKey() throws {
+    func testHealthyArchiveContinuesUsingOriginalKey() throws {
         let suite = "FloatingClock.recovery.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -211,11 +243,11 @@ final class TimerRecoveryTests: XCTestCase {
         let suite = "FloatingClock.recovery.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set("legacy non-data value", forKey: key)
+        defaults.set("invalid non-data value", forKey: key)
         let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: RecoveryNotifications())
         coordinator.restore(at: now)
         let added = try XCTUnwrap(coordinator.add())
-        XCTAssertEqual(defaults.string(forKey: key), "legacy non-data value")
+        XCTAssertEqual(defaults.string(forKey: key), "invalid non-data value")
         let restarted = TimerCoordinator(store: ClockTimerStore(defaults: UserDefaults(suiteName: suite)!), notifications: RecoveryNotifications())
         restarted.restore(at: now)
         XCTAssertEqual(restarted.timers.map(\.id), [added])
@@ -223,7 +255,7 @@ final class TimerRecoveryTests: XCTestCase {
         defaults.set(["unexpected", "snapshot"], forKey: recoveryKey)
         let damaged = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: RecoveryNotifications())
         damaged.restore(at: now)
-        XCTAssertEqual(defaults.string(forKey: key), "legacy non-data value")
+        XCTAssertEqual(defaults.string(forKey: key), "invalid non-data value")
         XCTAssertTrue(defaults.dictionaryRepresentation().contains {
             $0.key.hasPrefix(recoveryKey + ".backup.") && ($0.value as? [String]) == ["unexpected", "snapshot"]
         })

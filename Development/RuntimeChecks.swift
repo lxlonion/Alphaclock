@@ -661,10 +661,6 @@ enum RuntimeChecks {
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         check(targetRow.targetInput.hours.value == 18 && targetRow.targetInput.minutes.value == 40 && timers.timers[0].input == "18:40",
               "a delayed input refresh cannot overwrite a newer target time")
-        timers.editInput(targetID, text: "2030-11-15 19:30:15")
-        minuteStepper.integerValue = 31
-        _ = minuteStepper.sendAction(minuteStepper.action, to: minuteStepper.target)
-        check(timers.timers[0].input == "2030-11-15 19:31:15", "editing target digits preserves a legacy explicit date and seconds")
         let lateNight = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 15, hour: 23, minute: 59))!
         timers.setInputKind(targetID, kind: .duration)
         timers.setInputKind(targetID, kind: .targetTime, at: lateNight)
@@ -1089,7 +1085,7 @@ enum RuntimeChecks {
                 settings.faceSize = size
                 settings.appearance = appearance
                 var idle = ClockTimer()
-                idle.input = "9999小时9999分钟"
+                idle.input = "\(TimeInterval(9999 * 3600 + 9999 * 60))秒"
                 var target = ClockTimer()
                 target.inputKind = .targetTime
                 target.input = "19:30"
@@ -1442,143 +1438,34 @@ enum RuntimeChecks {
         settle()
         check(firstStep && secondStep && (try? TimerInputParser.duration(timers.timers[0].input)) == 720,
               "typing ten minutes then pressing up twice advances to twelve minutes")
-        timers.editInput(id, text: "1分钟30秒")
+        timers.editInput(id, text: "90.0秒")
         type("90", into: row.durationInput.minutes.field)
         let normalizedStep = step(row.durationInput.minutes, by: 1)
         settle()
-        check(normalizedStep && (try? TimerInputParser.duration(timers.timers[0].input)) == 5490 &&
+        check(normalizedStep && timers.timers[0].input == "5460.0秒" &&
               row.durationInput.hours.value == 1 && row.durationInput.minutes.value == 31,
-              "stepping ninety typed minutes normalizes once and preserves legacy seconds")
+              "stepping ninety typed minutes saves one hour and thirty-one whole minutes")
         timers.remove(id)
 
-        for text in ["999999", "999998分钟30.5秒"] {
-            var saved = ClockTimer()
-            saved.input = text
-            store.save([saved])
-            let restored = TimerCoordinator(store: store, notifications: scheduler)
-            attach(restored)
-            let legacy = panel.timerTray.rows[0]
-            let seconds = try! TimerInputParser.duration(text)
-            check(!legacy.statusLabel.isHidden && legacy.statusLabel.stringValue.contains("99999"),
-                  "legacy duration \(text) visibly identifies the preserved original value")
-            panel.makeFirstResponder(legacy.durationInput.minutes.field)
-            panel.makeFirstResponder(nil)
-            settle()
-            check((try? TimerInputParser.duration(restored.timers[0].input)) == seconds,
-                  "focusing and leaving an oversized legacy duration preserves its full value")
-            legacy.primaryButton.performClick(nil)
-            check(restored.timers[0].state == .running && restored.timers[0].duration == seconds &&
-                  store.load().first?.duration == seconds && scheduler.scheduled.last?.duration == seconds,
-                  "starting legacy duration \(text) preserves its full value in storage and notification scheduling")
-            legacy.primaryButton.performClick(nil)
-            legacy.resetButton.performClick(nil)
-            legacy.primaryButton.performClick(nil)
-            check(restored.timers[0].duration == seconds,
-                  "resetting and restarting legacy duration \(text) does not truncate it")
-            legacy.primaryButton.performClick(nil)
-            legacy.resetButton.performClick(nil)
-            type("1", into: legacy.durationInput.hours.field)
-            legacy.primaryButton.performClick(nil)
-            let replacement = 3600 + 9999 * 60 + seconds.truncatingRemainder(dividingBy: 60)
-            check(restored.timers[0].duration == replacement,
-                  "explicitly editing legacy duration \(text) replaces it with the new fields and retains its seconds")
-            legacy.primaryButton.performClick(nil)
-            legacy.resetButton.performClick(nil)
-            restored.editInput(saved.id, text: text)
-            restored.setInputKind(saved.id, kind: .targetTime)
-            restored.setInputKind(saved.id, kind: .duration)
-            legacy.primaryButton.performClick(nil)
-            check(restored.timers[0].duration == 300,
-                  "switching input modes clears the preserved legacy duration \(text)")
-            restored.remove(saved.id)
-        }
-
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let future = formatter.string(from: Date().addingTimeInterval(86400))
-        var futureTimer = ClockTimer()
-        futureTimer.inputKind = .targetTime
-        futureTimer.input = future
-        store.save([futureTimer])
-        let futureRestored = TimerCoordinator(store: store, notifications: scheduler)
-        attach(futureRestored)
-        let futureRow = panel.timerTray.rows[0]
-        futureRow.primaryButton.performClick(nil)
-        check(futureRestored.timers[0].input == future && futureRestored.timers[0].deadline == formatter.date(from: future) &&
-              scheduler.scheduled.last?.deadline == formatter.date(from: future),
-              "starting an untouched future legacy target preserves the exact date and seconds in the deadline and notification")
-        futureRestored.remove(futureTimer.id)
-
-        for (raw, detail, converted) in [
-            ("2001-01-02 12:34\n", "2001-01-02 12:34", "12:34"),
-            ("\t2001-01-02 12:34:56\t", "2001-01-02 12:34:56", "12:34:56"),
-            ("\t12:34\n", "", ""),
-            (" 12:34:56 ", "12:34:56", "")
-        ] {
-            var saved = ClockTimer()
-            saved.inputKind = .targetTime
-            saved.input = raw
-            store.save([saved])
-            let restored = TimerCoordinator(store: store, notifications: scheduler)
-            attach(restored)
-            let legacy = panel.timerTray.rows[0]
-            settle()
-            let visible = legacy.targetInput.hours.value == 12 && legacy.targetInput.minutes.value == 34 &&
-                (detail.isEmpty || legacy.statusLabel.stringValue == detail)
-            panel.makeFirstResponder(legacy.targetInput.minutes.field)
-            panel.makeFirstResponder(nil)
-            settle()
-            let unchanged = restored.timers[0].input == raw && store.load().first?.input == raw
-            if !converted.isEmpty {
-                legacy.nextTargetButton.performClick(nil)
-                check(visible && unchanged && restored.timers[0].input == converted,
-                      "whitespace-wrapped explicit target displays correctly, keeps its original bytes and converts cleanly")
-            } else {
-                legacy.primaryButton.performClick(nil)
-                let expected = try? TimerInputParser.targetDate(raw, now: Date())
-                check(visible && unchanged && restored.timers[0].input == raw.trimmingCharacters(in: .whitespacesAndNewlines) && restored.timers[0].state == .running &&
-                      abs(restored.timers[0].deadline?.timeIntervalSince(expected ?? .distantPast) ?? 999) < 2,
-                      "whitespace-wrapped time-only target keeps its exact bytes and starts at the matching time")
-            }
-            restored.remove(saved.id)
-        }
-
-        for text in ["2001-01-02 12:34:56", "12:34:56"] {
-            var saved = ClockTimer()
-            saved.inputKind = .targetTime
-            saved.input = text
-            store.save([saved])
-            let restored = TimerCoordinator(store: store, notifications: scheduler)
-            attach(restored)
-            let legacy = panel.timerTray.rows[0]
-            settle()
-            check(legacy.statusLabel.stringValue == text && !legacy.statusLabel.isHidden,
-                  "legacy target \(text) visibly exposes date and seconds")
-            panel.makeFirstResponder(legacy.targetInput.minutes.field)
-            panel.makeFirstResponder(nil)
-            settle()
-            check(restored.timers[0].input == text && store.load().first?.input == text,
-                  "focusing legacy target \(text) preserves its precise stored value")
-            if text.contains(" ") {
-                legacy.primaryButton.performClick(nil)
-                check(restored.timers[0].state == .idle && restored.timers[0].input == text &&
-                      !legacy.nextTargetButton.isHidden && legacy.statusLabel.stringValue.contains(text),
-                      "past explicit target remains visible after start fails")
-                type("45", into: legacy.targetInput.minutes.field)
-                legacy.nextTargetButton.performClick(nil)
-                check(restored.timers[0].input == "12:45:56" && legacy.nextTargetButton.isHidden,
-                      "next-time control commits focused fields, removes the old date and retains seconds")
-                legacy.primaryButton.performClick(nil)
-                let expected = try? TimerInputParser.targetDate("12:45:56", now: Date())
-                check(restored.timers[0].state == .running && abs((restored.timers[0].deadline?.timeIntervalSince(expected ?? .distantPast) ?? 999)) < 2,
-                      "converted legacy target starts at the next matching time including seconds")
-                let reloaded = TimerCoordinator(store: store, notifications: scheduler)
-                check(reloaded.timers.first?.input == "12:45:56" && reloaded.timers.first?.state == .running,
-                      "converted target and running state survive restart")
-            }
-            restored.remove(saved.id)
-        }
+        let now = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 15,
+                                                             hour: 12, minute: 30, second: 13))!
+        var saved = ClockTimer()
+        saved.inputKind = .targetTime
+        saved.input = "12:34"
+        store.save([saved])
+        let restored = TimerCoordinator(store: store, notifications: scheduler, now: { now })
+        attach(restored)
+        let target = panel.timerTray.rows[0]
+        panel.makeFirstResponder(target.targetInput.minutes.field)
+        panel.makeFirstResponder(nil)
+        settle()
+        check(target.targetInput.hours.value == 12 && target.targetInput.minutes.value == 34 &&
+              store.load().first?.input == saved.input, "focusing the restored target keeps its saved hour and minute")
+        target.primaryButton.performClick(nil)
+        let deadline = now.addingTimeInterval(227)
+        check(restored.timers.first?.deadline == deadline && scheduler.scheduled.last?.deadline == deadline &&
+              store.load().first?.state == .running, "restored target schedules its same-day deadline from a start with seconds")
+        restored.remove(saved.id)
     }
 
     private static func checkSmallScreenTimerViewport(_ check: (Bool, String) -> Void) {
@@ -1708,13 +1595,14 @@ enum RuntimeChecks {
                     last.resetButton.performClick(nil)
                     let id = last.id
                     timers.setInputKind(id, kind: .targetTime)
-                    timers.editInput(id, text: "2001-01-02 12:34:56")
+                    timers.editInput(id, text: "12:34")
                     panel.face.layoutSubtreeIfNeeded()
                     last.scrollToVisible(last.bounds)
                     var editorReachable = true
                     var inaccessibleControls: [String] = []
-                    for control in [last.signButton, last.kindButton, last.nextTargetButton, last.primaryButton, last.deleteButton,
-                                    last.targetInput.hours.field, last.targetInput.minutes.field] as [NSView] {
+                    for control in [last.signButton, last.kindButton, last.primaryButton, last.deleteButton,
+                                    last.targetInput.hours.field, last.targetInput.minutes.field,
+                                    last.targetInput.minutes.stepper] as [NSView] {
                         let rect = control.convert(control.bounds, to: tray.scrollView.contentView)
                         let onScreen = panel.convertToScreen(control.convert(control.bounds, to: panel.face))
                         let point = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: panel.face)
@@ -1724,16 +1612,18 @@ enum RuntimeChecks {
                         if !accessible { inaccessibleControls.append("\(control) rect=\(rect) clip=\(tray.scrollView.contentView.bounds) screen=\(onScreen) hit=\(String(describing: hit))") }
                         editorReachable = editorReachable && accessible
                     }
-                    last.nextTargetButton.performClick(nil)
-                    let converted = timers.timers.last?.input == "12:34:56"
+                    let stepper = last.targetInput.minutes.stepper
+                    stepper.integerValue = 45
+                    _ = stepper.sendAction(stepper.action, to: stepper.target)
+                    let edited = timers.timers.last?.input == "12:45"
                     last.primaryButton.performClick(nil)
                     let restarted = timers.timers.last?.state == .running
                     last.primaryButton.performClick(nil)
                     last.deleteButton.performClick(nil)
                     let deleted = timers.timers.count == count - 1
                     check(dragAnchored && contained && correctDirection && usableViewport &&
-                          reachable && editorReachable && stopped && converted && restarted && deleted && panel.face.settings.faceSize == 420,
-                          "\(Int(height))pt screen, \(count) timers, \(above ? "above" : "below") fits, keeps drag anchor, and reaches stop and delete (drag=\(dragAnchored) contained=\(contained) direction=\(correctDirection) viewport=\(usableViewport) running=\(reachable) editor=\(editorReachable) stopped=\(stopped) converted=\(converted) restarted=\(restarted) deleted=\(deleted) inaccessible=\(inaccessibleControls))")
+                          reachable && editorReachable && stopped && edited && restarted && deleted && panel.face.settings.faceSize == 420,
+                          "\(Int(height))pt screen, \(count) timers, \(above ? "above" : "below") fits, keeps drag anchor, and reaches stop and delete (drag=\(dragAnchored) contained=\(contained) direction=\(correctDirection) viewport=\(usableViewport) running=\(reachable) editor=\(editorReachable) stopped=\(stopped) edited=\(edited) restarted=\(restarted) deleted=\(deleted) inaccessible=\(inaccessibleControls))")
                     panel.hideClock()
                 }
             }
@@ -1819,7 +1709,7 @@ enum RuntimeChecks {
                             try editors.representation(using: .png, properties: [:])!.write(
                                 to: URL(fileURLWithPath: directory).appendingPathComponent("timer-editors-\(appearance.rawValue)-\(count)-\(side).png"))
                             if count == 1 {
-                                timers.editInput(added, text: "9999小时9999分钟")
+                                timers.editInput(added, text: "\(TimeInterval(9999 * 3600 + 9999 * 60))秒")
                                 panel.face.layoutSubtreeIfNeeded()
                                 let full = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
                                 panel.appearance?.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: full) }

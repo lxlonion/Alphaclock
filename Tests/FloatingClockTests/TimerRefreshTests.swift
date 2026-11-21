@@ -137,11 +137,7 @@ final class TimerRefreshTests: XCTestCase {
         let duration = try session.addRow(input: "2")
         session.coordinator.primaryAction(duration.id)
         let target = try session.addRow()
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         session.coordinator.setInputKind(target.id, kind: .targetTime, at: session.clock.start)
-        session.coordinator.editInput(target.id, text: formatter.string(from: session.clock.start.addingTimeInterval(30)))
         session.coordinator.primaryAction(target.id)
         session.panel.showClock()
 
@@ -153,7 +149,7 @@ final class TimerRefreshTests: XCTestCase {
         session.coordinator.tick()
 
         XCTAssertEqual(duration.timeField.stringValue, "01分58秒")
-        XCTAssertEqual(target.timeField.stringValue, "00分25秒")
+        XCTAssertEqual(target.timeField.stringValue, "00分55秒")
         XCTAssertEqual(session.fullRefreshes, fullRefreshes)
         XCTAssertEqual(session.clock.wallSamples - wallSamples, 1)
         XCTAssertEqual(session.clock.continuousSamples - continuousSamples, 1)
@@ -166,10 +162,10 @@ final class TimerRefreshTests: XCTestCase {
         session.clock.continuousOffset = 3
         session.coordinator.tick()
         XCTAssertEqual(duration.timeField.stringValue, "01分58秒")
-        XCTAssertEqual(target.timeField.stringValue, "00分25秒")
+        XCTAssertEqual(target.timeField.stringValue, "00分55秒")
         session.panel.showClock()
         XCTAssertEqual(duration.timeField.stringValue, "01分57秒")
-        XCTAssertEqual(target.timeField.stringValue, "00分24秒")
+        XCTAssertEqual(target.timeField.stringValue, "00分54秒")
         XCTAssertEqual(session.fullRefreshes, fullRefreshes)
     }
 

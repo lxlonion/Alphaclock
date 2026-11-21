@@ -24,133 +24,61 @@ public enum TimerDisplayFormat: String, Codable, CaseIterable {
 
 public enum ClockTimerMode: String, Codable { case countdown, elapsed }
 public enum ClockTimerInput: String, Codable { case duration, targetTime }
-public enum ClockTimerState: String, Codable { case idle, running, paused, completed }
-
-public struct TimerDraft {
-    public let originalInput: String
-    public let text: String
-    public let mode: ClockTimerMode
-    public let kind: ClockTimerInput
-    private let savedMode: ClockTimerMode
-    private let explicitMode: ClockTimerMode?
-
-    fileprivate init(input: String, mode: ClockTimerMode, kind: ClockTimerInput) {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let explicitMode = Self.explicitMode(for: trimmed.first)
-        originalInput = input
-        text = explicitMode == nil ? trimmed : String(trimmed.dropFirst())
-        savedMode = mode
-        self.explicitMode = explicitMode
-        self.mode = explicitMode ?? mode
-        self.kind = self.mode == .elapsed ? .duration : kind
-    }
-
-    public func input(replacingTextWith text: String) -> String {
-        guard mode != savedMode else { return text }
-        return (mode == .elapsed ? "−" : "+") + text
-    }
-
-    fileprivate var countdownInput: String {
-        guard explicitMode == .elapsed else { return originalInput }
-        let prefix = text.trimmingCharacters(in: .whitespacesAndNewlines).first
-        return Self.explicitMode(for: prefix) == nil ? text : "+" + text
-    }
-
-    fileprivate var inputAfterStart: String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Self.explicitMode(for: trimmed.first) == nil ? text : String(trimmed.dropFirst())
-    }
-
-    private static func explicitMode(for prefix: Character?) -> ClockTimerMode? {
-        switch prefix {
-        case "-", "−": return .elapsed
-        case "+": return .countdown
-        default: return nil
-        }
-    }
-}
+public enum ClockTimerState: String, Codable { case idle, running, paused }
 
 public enum TimerInputError: Error, LocalizedError {
-    case invalidDuration, invalidTarget, targetInPast, zeroCountdown
+    case invalidDuration, invalidTarget, zeroCountdown
 
     public var errorDescription: String? {
         switch self {
-        case .invalidDuration: return "请输入分钟，或 1小时30min、90:00"
-        case .invalidTarget: return "请输入 18:30 或 2026-11-16 09:00"
-        case .targetInPast: return "请选择未来的时间"
+        case .invalidDuration: return "请输入有效的小时和分钟"
+        case .invalidTarget: return "请输入有效的 24 小时制时间"
         case .zeroCountdown: return "倒计时必须大于 0；从零计时请切换为 −"
         }
     }
 }
 
 public enum TimerInputParser {
-    public static let maximumDuration: TimeInterval = 999_999 * 60
+    public static let maximumDurationFieldValue = 9_999
+    private static let maximumDuration = maximumDurationFieldValue * (3600 + 60)
 
     public static func duration(_ input: String) throws -> TimeInterval {
-        let text = input.lowercased().filter { !$0.isWhitespace }
-        guard !text.isEmpty else { throw TimerInputError.invalidDuration }
-        if let value = Double(text), value.isFinite, value >= 0, value * 60 <= maximumDuration {
-            return value * 60
+        if input.hasSuffix("秒") {
+            let seconds = input.dropLast()
+            let digits = seconds.hasSuffix(".0") ? seconds.dropLast(2) : seconds
+            guard let value = unsignedInteger(digits), value <= maximumDuration else {
+                throw TimerInputError.invalidDuration
+            }
+            return TimeInterval(value)
         }
-        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
-        if parts.count == 2 || parts.count == 3 {
-            let numbers = parts.compactMap { Int($0) }
-            guard numbers.count == parts.count, numbers.allSatisfy({ $0 >= 0 }),
-                  numbers[0] <= 999_999, numbers.last! < 60,
-                  (numbers.count == 2 || numbers[1] < 60) else { throw TimerInputError.invalidDuration }
-            let seconds = numbers.count == 2 ? Double(numbers[0]) * 60 + Double(numbers[1]) :
-                Double(numbers[0]) * 3600 + Double(numbers[1]) * 60 + Double(numbers[2])
-            guard seconds <= maximumDuration else { throw TimerInputError.invalidDuration }
-            return seconds
-        }
-        let regex = try! NSRegularExpression(pattern: #"([0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)(小时|时|hours?|hrs?|h|分钟|分|minutes?|mins?|m|秒钟|秒|seconds?|secs?|s)"#)
-        let range = NSRange(text.startIndex..., in: text)
-        let matches = regex.matches(in: text, range: range)
-        var end = 0
-        var total: TimeInterval = 0
-        for match in matches {
-            guard match.range.location == end,
-                  let numberRange = Range(match.range(at: 1), in: text),
-                  let unitRange = Range(match.range(at: 2), in: text),
-                  let number = Double(text[numberRange]) else { throw TimerInputError.invalidDuration }
-            let unit = String(text[unitRange])
-            let multiplier: Double = unit.hasPrefix("h") || unit == "小时" || unit == "时" ? 3600 :
-                (unit.hasPrefix("m") || unit == "分钟" || unit == "分" ? 60 : 1)
-            total += number * multiplier
-            end = NSMaxRange(match.range)
-        }
-        guard !matches.isEmpty, end == range.length, total.isFinite, total <= maximumDuration else {
+        guard let minutes = unsignedInteger(input[...]), minutes <= maximumDuration / 60 else {
             throw TimerInputError.invalidDuration
         }
-        return total
+        return TimeInterval(minutes * 60)
+    }
+
+    public static func targetTime(_ input: String) throws -> (hour: Int, minute: Int) {
+        let parts = input.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].count == 2, parts[1].count == 2,
+              let hour = unsignedInteger(parts[0]), hour <= 23,
+              let minute = unsignedInteger(parts[1]), minute <= 59 else {
+            throw TimerInputError.invalidTarget
+        }
+        return (hour, minute)
     }
 
     public static func targetDate(_ input: String, now: Date, calendar: Calendar = .current) throws -> Date {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
-        if (parts.count == 2 || parts.count == 3), !text.contains(" ") {
-            let numbers = parts.compactMap { Int($0) }
-            guard numbers.count == parts.count, (0...23).contains(numbers[0]), (0...59).contains(numbers[1]),
-                  (parts.count == 2 || (0...59).contains(numbers[2])) else { throw TimerInputError.invalidTarget }
-            let components = DateComponents(hour: numbers[0], minute: numbers[1], second: parts.count == 3 ? numbers[2] : 0)
-            guard let date = calendar.nextDate(after: now, matching: components, matchingPolicy: .nextTime) else {
-                throw TimerInputError.invalidTarget
-            }
-            return date
+        let (hour, minute) = try targetTime(input)
+        let components = DateComponents(hour: hour, minute: minute, second: 0)
+        guard let date = calendar.nextDate(after: now, matching: components, matchingPolicy: .nextTime) else {
+            throw TimerInputError.invalidTarget
         }
-        for format in ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss"] {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.calendar = calendar
-            formatter.timeZone = calendar.timeZone
-            formatter.dateFormat = format
-            formatter.isLenient = false
-            if let date = formatter.date(from: text), formatter.string(from: date) == text {
-                guard date > now else { throw TimerInputError.targetInPast }
-                return date
-            }
-        }
-        throw TimerInputError.invalidTarget
+        return date
+    }
+
+    private static func unsignedInteger(_ text: Substring) -> Int? {
+        guard text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return Int(text)
     }
 }
 
@@ -184,6 +112,8 @@ public struct TimerInstant: Codable, Equatable {
 }
 
 public struct ClockTimer: Codable, Equatable, Identifiable {
+    private static let maximumRecordedDuration: TimeInterval = 999_999 * 60
+
     public let id: UUID
     public var mode: ClockTimerMode = .countdown
     public var inputKind: ClockTimerInput = .duration
@@ -195,10 +125,8 @@ public struct ClockTimer: Codable, Equatable, Identifiable {
     private var overtime: Bool?
     private var continuousStart: TimerInstant?
     public private(set) var notificationOccurrenceID: UUID?
-    public private(set) var legacyNotificationDeadline: Date?
     public var isOvertime: Bool { overtime == true }
     public var countsDown: Bool { mode == .countdown && !isOvertime }
-    public var draft: TimerDraft { TimerDraft(input: input, mode: mode, kind: inputKind) }
 
     public init(id: UUID = UUID()) { self.id = id }
 
@@ -207,8 +135,9 @@ public struct ClockTimer: Codable, Equatable, Identifiable {
         (accumulated >= 0 || (inputKind == .targetTime && mode == .countdown &&
                               (state == .running || state == .paused))) &&
         (duration - accumulated).isFinite &&
-        (inputKind == .targetTime || duration <= TimerInputParser.maximumDuration) &&
+        (inputKind == .targetTime || duration <= Self.maximumRecordedDuration) &&
         (state != .running || startedAt?.timeIntervalSince1970.isFinite == true) &&
+        (state == .idle || mode == .elapsed || notificationOccurrenceID != nil) &&
         (continuousStart.map { $0.uptime.isFinite && $0.uptime >= 0 && !$0.bootID.isEmpty } ?? true)
     }
 
@@ -244,17 +173,14 @@ public struct ClockTimer: Codable, Equatable, Identifiable {
     }
 
     public mutating func start(at date: Date, calendar: Calendar = .current, instant: TimerInstant? = nil) throws {
-        let draft = self.draft
         let value: TimeInterval
-        if draft.kind == .targetTime {
-            value = try TimerInputParser.targetDate(draft.text, now: date, calendar: calendar).timeIntervalSince(date)
+        if inputKind == .targetTime {
+            guard mode == .countdown else { throw TimerInputError.invalidTarget }
+            value = try TimerInputParser.targetDate(input, now: date, calendar: calendar).timeIntervalSince(date)
         } else {
-            value = try TimerInputParser.duration(draft.text)
+            value = try TimerInputParser.duration(input)
         }
-        guard draft.mode == .elapsed || value > 0 else { throw TimerInputError.zeroCountdown }
-        mode = draft.mode
-        inputKind = draft.kind
-        input = draft.inputAfterStart
+        guard mode == .elapsed || value > 0 else { throw TimerInputError.zeroCountdown }
         duration = value
         accumulated = mode == .elapsed ? value : 0
         startedAt = date
@@ -262,27 +188,16 @@ public struct ClockTimer: Codable, Equatable, Identifiable {
         overtime = nil
         state = .running
         notificationOccurrenceID = countsDown ? UUID() : nil
-        legacyNotificationDeadline = nil
     }
 
     public mutating func toggleMode() {
-        let idleDraft = state == .idle ? draft : nil
-        let wasCountingDown = idleDraft.map { $0.mode == .countdown } ?? countsDown
+        let wasCountingDown = countsDown
         reset()
         mode = wasCountingDown ? .elapsed : .countdown
         if mode == .elapsed {
             inputKind = .duration
             input = "0"
-        } else if let idleDraft {
-            inputKind = idleDraft.kind
-            input = idleDraft.countdownInput
         }
-    }
-
-    public mutating func prepareNotificationOccurrence() {
-        guard notificationOccurrenceID == nil, let deadline else { return }
-        notificationOccurrenceID = UUID()
-        legacyNotificationDeadline = deadline
     }
 
     public mutating func pause(at date: Date, instant: TimerInstant? = nil) {
@@ -300,10 +215,7 @@ public struct ClockTimer: Codable, Equatable, Identifiable {
         startedAt = date
         continuousStart = inputKind == .duration ? instant : nil
         state = .running
-        if countsDown {
-            notificationOccurrenceID = UUID()
-            legacyNotificationDeadline = nil
-        }
+        if countsDown { notificationOccurrenceID = UUID() }
     }
 
     @discardableResult public mutating func finishIfNeeded(at date: Date, instant: TimerInstant? = nil) -> Bool {
@@ -320,7 +232,6 @@ public struct ClockTimer: Codable, Equatable, Identifiable {
         continuousStart = nil
         overtime = nil
         notificationOccurrenceID = nil
-        legacyNotificationDeadline = nil
     }
 }
 

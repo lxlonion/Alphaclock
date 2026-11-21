@@ -5,32 +5,25 @@ import UserNotifications
 
 protocol TimerNotificationScheduling: AnyObject {
     func configure(store: ClockTimerStore, timers: [ClockTimer])
-    func track(_ timer: ClockTimer)
     func beginRecovery()
     func schedule(_ timer: ClockTimer, completion: @escaping (String?) -> Void)
     func cancel(_ id: UUID)
     func endRecovery()
-    func preserveDueNotification(_ id: UUID)
+    func preserveDueNotification(_ timer: ClockTimer)
     func prepareForTermination(_ completion: @escaping () -> Void) -> Bool
 }
 
 extension TimerNotificationScheduling {
     func configure(store: ClockTimerStore, timers: [ClockTimer]) {}
-    func track(_ timer: ClockTimer) {}
     func beginRecovery() {}
     func endRecovery() {}
-    func preserveDueNotification(_ id: UUID) {}
+    func preserveDueNotification(_ timer: ClockTimer) {}
     func prepareForTermination(_ completion: @escaping () -> Void) -> Bool { false }
-}
-
-struct TimerDeliveredNotification {
-    let request: UNNotificationRequest
-    let date: Date
 }
 
 protocol TimerNotificationCenter: AnyObject {
     func pending(_ completion: @escaping ([UNNotificationRequest]) -> Void)
-    func delivered(_ completion: @escaping ([TimerDeliveredNotification]) -> Void)
+    func delivered(_ completion: @escaping ([UNNotificationRequest]) -> Void)
     func authorize(_ completion: @escaping (Bool, Error?) -> Void)
     func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void)
     func removePending(_ identifiers: [String])
@@ -40,7 +33,7 @@ protocol TimerNotificationCenter: AnyObject {
 private final class SystemTimerNotificationCenter: TimerNotificationCenter {
     let center = UNUserNotificationCenter.current()
     func pending(_ completion: @escaping ([UNNotificationRequest]) -> Void) { center.getPendingNotificationRequests(completionHandler: completion) }
-    func delivered(_ completion: @escaping ([TimerDeliveredNotification]) -> Void) { center.getDeliveredNotifications { completion($0.map { TimerDeliveredNotification(request: $0.request, date: $0.date) }) } }
+    func delivered(_ completion: @escaping ([UNNotificationRequest]) -> Void) { center.getDeliveredNotifications { completion($0.map(\.request)) } }
     func authorize(_ completion: @escaping (Bool, Error?) -> Void) { center.requestAuthorization(options: [.alert, .sound], completionHandler: completion) }
     func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void) { center.add(request, withCompletionHandler: completion) }
     func removePending(_ identifiers: [String]) { center.removePendingNotificationRequests(withIdentifiers: identifiers) }
@@ -53,7 +46,6 @@ private enum TimerNotificationRequest {
     private static let kindKey = "FloatingClock.kind.v1"
     private static let occurrenceKey = "FloatingClock.occurrence.v1"
     private static let deadlineTolerance: TimeInterval = 0.001
-    private static let legacyDeliveryWindow: TimeInterval = 5
 
     static func identifier(_ id: UUID, generation: UUID) -> String {
         "\(prefix)\(id.uuidString).\(generation.uuidString)"
@@ -66,16 +58,13 @@ private enum TimerNotificationRequest {
         return id
     }
 
-    static func userInfo(for timer: ClockTimer, deadline: Date) -> [String: Any] {
-        var metadata: [String: Any] = [deadlineKey: deadline.timeIntervalSince1970, kindKey: timer.inputKind.rawValue]
-        if let occurrence = timer.notificationOccurrenceID { metadata[occurrenceKey] = occurrence.uuidString }
-        return metadata
+    static func userInfo(for timer: ClockTimer, deadline: Date, occurrence: UUID) -> [String: Any] {
+        [deadlineKey: deadline.timeIntervalSince1970, kindKey: timer.inputKind.rawValue, occurrenceKey: occurrence.uuidString]
     }
 
-    static func canReusePending(_ request: UNNotificationRequest, timer: ClockTimer) -> Bool {
+    static func canReusePending(_ request: UNNotificationRequest, timer: ClockTimer, deadline: Date, occurrence: UUID) -> Bool {
         let metadata = request.content.userInfo
-        guard let deadline = timer.deadline, let occurrence = timer.notificationOccurrenceID,
-              metadata[occurrenceKey] as? String == occurrence.uuidString,
+        guard matchesOccurrence(request, timerID: timer.id, occurrence: occurrence),
               metadata[kindKey] as? String == timer.inputKind.rawValue,
               request.content.body == body(for: timer, deadline: deadline) else { return false }
         if timer.inputKind == .targetTime {
@@ -86,29 +75,8 @@ private enum TimerNotificationRequest {
         return request.trigger is UNTimeIntervalNotificationTrigger
     }
 
-    static func isCrediblePending(_ request: UNNotificationRequest, timer: ClockTimer) -> Bool {
-        matchesOccurrence(request, timer: timer) { _ in true }
-    }
-
-    static func matchesDelivered(_ delivered: TimerDeliveredNotification, timer: ClockTimer, now: () -> Date) -> Bool {
-        matchesOccurrence(delivered.request, timer: timer) { deadline in
-            now() >= deadline && abs(delivered.date.timeIntervalSince(deadline)) <= legacyDeliveryWindow
-        }
-    }
-
-    private static func matchesOccurrence(_ request: UNNotificationRequest, timer: ClockTimer,
-                                          acceptsLegacyDeadline: (Date) -> Bool) -> Bool {
-        guard timerID(request.identifier) == timer.id else { return false }
-        let metadata = request.content.userInfo
-        if let occurrence = metadata[occurrenceKey] as? String {
-            return occurrence == timer.notificationOccurrenceID?.uuidString
-        }
-        guard let deadline = timer.legacyNotificationDeadline, acceptsLegacyDeadline(deadline) else { return false }
-        let matchesLegacyTargetBody = timer.inputKind == .targetTime && request.content.body == "已到达设定时间 \(timer.input)。"
-        guard matchesLegacyTargetBody || request.content.body == body(for: timer, deadline: deadline) else { return false }
-        if let stored = metadata[deadlineKey] as? Double,
-           abs(stored - deadline.timeIntervalSince1970) >= deadlineTolerance { return false }
-        return true
+    static func matchesOccurrence(_ request: UNNotificationRequest, timerID id: UUID, occurrence: UUID) -> Bool {
+        timerID(request.identifier) == id && request.content.userInfo[occurrenceKey] as? String == occurrence.uuidString
     }
 
     static func body(for timer: ClockTimer, deadline: Date) -> String {
@@ -128,6 +96,8 @@ private enum TimerNotificationRequest {
 final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNotificationCenterDelegate {
     private struct Schedule {
         let timer: ClockTimer
+        let deadline: Date
+        let occurrence: UUID
         let completion: (String?) -> Void
         let remaining: TimeInterval
         let scheduledAt: TimeInterval
@@ -149,7 +119,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
     private var cancellationDrainRequired = false
     private var terminationWaiters: [() -> Void] = []
     private var recovering = false
-    private var dueIDs: Set<UUID> = []
+    private var dueOccurrences: [UUID: UUID] = [:]
     private var recoverySchedules: [UUID: Schedule] = [:]
     private var recoveryCancellations: Set<UUID> = []
     private var protectedRecoveryRequests: [UUID: Set<String>] = [:]
@@ -193,7 +163,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         timers.forEach { track($0) }
     }
 
-    func track(_ timer: ClockTimer) {
+    private func track(_ timer: ClockTimer) {
         occurrenceIDs[timer.id] = timer.notificationOccurrenceID
         guard let occurrences = requestIndex[timer.id.uuidString] else { return }
         let current = timer.notificationOccurrenceID?.uuidString
@@ -232,7 +202,9 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
     }
 
     func beginRecovery() { recovering = true }
-    func preserveDueNotification(_ id: UUID) { dueIDs.insert(id) }
+    func preserveDueNotification(_ timer: ClockTimer) {
+        dueOccurrences[timer.id] = timer.notificationOccurrenceID
+    }
 
     func endRecovery() {
         center.pending { [weak self] requests in
@@ -255,8 +227,8 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         }
     }
 
-    private func finishRecovery(requests: [UNNotificationRequest], delivered: [TimerDeliveredNotification]) {
-        let available = Set(requests.map(\.identifier) + delivered.map { $0.request.identifier })
+    private func finishRecovery(requests: [UNNotificationRequest], delivered: [UNNotificationRequest]) {
+        let available = Set(requests.map(\.identifier) + delivered.map(\.identifier))
             .union(inFlight.values.flatMap { $0 })
         for (timerKey, occurrences) in requestIndex {
             guard let id = UUID(uuidString: timerKey) else { continue }
@@ -270,10 +242,22 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         recoveryCancellations.removeAll()
         for id in canceled {
             removeKnown(id)
-            center.removeDelivered(delivered.map { $0.request.identifier }.filter { TimerNotificationRequest.timerID($0) == id })
+            center.removeDelivered(delivered.map(\.identifier).filter { TimerNotificationRequest.timerID($0) == id })
         }
-        for id in Array(known.keys) where schedules[id] == nil && !dueIDs.contains(id) {
-            center.removePending(Array(known.removeValue(forKey: id) ?? []))
+        for id in Array(known.keys) where schedules[id] == nil {
+            let pending = known[id] ?? []
+            let retained: Set<String>
+            if let occurrence = dueOccurrences[id] {
+                retained = Set(requests.filter {
+                    TimerNotificationRequest.matchesOccurrence($0, timerID: id, occurrence: occurrence)
+                }.map(\.identifier))
+            } else {
+                retained = []
+            }
+            let stale = pending.subtracting(retained)
+            center.removePending(Array(stale))
+            forget(stale, timerID: id)
+            known[id] = retained.isEmpty ? nil : retained
         }
         for (id, schedule) in schedules {
             if canceled.contains(id) {
@@ -281,8 +265,12 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
                 continue
             }
             let candidates = requests.filter { known[id]?.contains($0.identifier) == true }
-            protectedRecoveryRequests[id] = Set(candidates.filter { TimerNotificationRequest.isCrediblePending($0, timer: schedule.timer) }.map(\.identifier))
-            if let match = candidates.first(where: { TimerNotificationRequest.canReusePending($0, timer: schedule.timer) }) {
+            protectedRecoveryRequests[id] = Set(candidates.filter {
+                TimerNotificationRequest.matchesOccurrence($0, timerID: id, occurrence: schedule.occurrence)
+            }.map(\.identifier))
+            if let match = candidates.first(where: {
+                TimerNotificationRequest.canReusePending($0, timer: schedule.timer, deadline: schedule.deadline, occurrence: schedule.occurrence)
+            }) {
                 let extras = (known[id] ?? []).subtracting([match.identifier])
                 center.removePending(Array(extras))
                 forget(extras, timerID: id)
@@ -296,9 +284,10 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
     }
 
     func schedule(_ timer: ClockTimer, completion: @escaping (String?) -> Void) {
-        guard let deadline = timer.deadline else { return }
+        guard let deadline = timer.deadline, let occurrence = timer.notificationOccurrenceID else { return }
         track(timer)
-        let schedule = Schedule(timer: timer, completion: completion, remaining: deadline.timeIntervalSince(now()),
+        let schedule = Schedule(timer: timer, deadline: deadline, occurrence: occurrence,
+                                completion: completion, remaining: deadline.timeIntervalSince(now()),
                                 scheduledAt: continuousTime(), isRecovery: recovering && !recoveryCancellations.contains(timer.id))
         if recovering { recoverySchedules[timer.id] = schedule; return }
         submit(schedule)
@@ -306,10 +295,9 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
 
     private func submit(_ schedule: Schedule) {
         let timer = schedule.timer
-        guard let deadline = timer.deadline else { return }
         let generation = UUID()
         let busy = inFlight[timer.id] ?? []
-        let stableID = TimerNotificationRequest.identifier(timer.id, generation: timer.notificationOccurrenceID ?? generation)
+        let stableID = TimerNotificationRequest.identifier(timer.id, generation: schedule.occurrence)
         let requestID = (known[timer.id] ?? []).first(where: { !busy.contains($0) })
             ?? (busy.contains(stableID) ? TimerNotificationRequest.identifier(timer.id, generation: generation) : stableID)
         if let previous = generations[timer.id] { pendingSubmissions.removeValue(forKey: previous) }
@@ -326,24 +314,27 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
                     self.center.delivered { [weak self] delivered in
                         DispatchQueue.main.async {
                             guard let self, self.generations[timer.id] == generation else { return }
-                            if delivered.contains(where: { TimerNotificationRequest.matchesDelivered($0, timer: timer, now: self.now) }) {
+                            if delivered.contains(where: {
+                                TimerNotificationRequest.matchesOccurrence($0, timerID: timer.id, occurrence: schedule.occurrence)
+                            }) {
                                 self.center.removePending(Array(self.known[timer.id] ?? []))
                                 self.known[timer.id] = []
                                 self.complete(schedule, generation: generation, message: nil)
                             } else {
-                                self.add(schedule, deadline: deadline, requestID: requestID, generation: generation)
+                                self.add(schedule, requestID: requestID, generation: generation)
                             }
                         }
                     }
                 } else {
-                    self.add(schedule, deadline: deadline, requestID: requestID, generation: generation)
+                    self.add(schedule, requestID: requestID, generation: generation)
                 }
             }
         }
     }
 
-    private func add(_ schedule: Schedule, deadline: Date, requestID: String, generation: UUID) {
+    private func add(_ schedule: Schedule, requestID: String, generation: UUID) {
         let timer = schedule.timer
+        let deadline = schedule.deadline
         let delay = timer.inputKind == .targetTime ? deadline.timeIntervalSince(now()) :
             schedule.remaining - max(0, continuousTime() - schedule.scheduledAt)
         if delay <= 0, schedule.isRecovery, !(protectedRecoveryRequests[timer.id] ?? []).isEmpty {
@@ -354,7 +345,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         content.title = "时间到了"
         content.body = TimerNotificationRequest.body(for: timer, deadline: deadline)
         content.sound = .default
-        content.userInfo = TimerNotificationRequest.userInfo(for: timer, deadline: deadline)
+        content.userInfo = TimerNotificationRequest.userInfo(for: timer, deadline: deadline, occurrence: schedule.occurrence)
         let trigger: UNNotificationTrigger?
         if delay <= 0 {
             trigger = nil
@@ -395,7 +386,9 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
                     self.center.delivered { [weak self] delivered in
                         DispatchQueue.main.async {
                             guard let self, self.generations[timer.id] == generation else { return }
-                            if delivered.contains(where: { TimerNotificationRequest.matchesDelivered($0, timer: timer, now: self.now) }) {
+                            if delivered.contains(where: {
+                                TimerNotificationRequest.matchesOccurrence($0, timerID: timer.id, occurrence: schedule.occurrence)
+                            }) {
                                 self.center.removePending([requestID])
                             }
                         }
@@ -429,7 +422,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         }
         generations[id] = nil
         protectedRecoveryRequests[id] = nil
-        dueIDs.remove(id)
+        dueOccurrences[id] = nil
         if recovering {
             recoveryCancellations.insert(id)
             recoverySchedules[id] = nil
@@ -497,11 +490,9 @@ final class TimerCoordinator {
     private func restore(at now: Date, instant: TimerInstant?) {
         notifications.beginRecovery()
         for index in timers.indices {
-            timers[index].prepareNotificationOccurrence()
-            notifications.track(timers[index])
             if instant != nil { timers[index].reanchor(at: now, instant: instant) }
             if timers[index].isOvertime || (timers[index].deadline.map { $0 <= now } ?? false) {
-                notifications.preserveDueNotification(timers[index].id)
+                notifications.preserveDueNotification(timers[index])
             }
             timers[index].finishIfNeeded(at: now, instant: instant)
             if timers[index].state == .running { schedule(timers[index]) }
@@ -547,7 +538,7 @@ final class TimerCoordinator {
     func setInputKind(_ id: UUID, kind: ClockTimerInput, at now: Date = Date(), calendar: Calendar = .current) {
         guard let index = editableIndex(id) else { return }
         guard timers[index].inputKind != kind else { return }
-        let mode = timers[index].state == .idle ? timers[index].draft.mode : timers[index].mode
+        let mode = timers[index].mode
         notifications.cancel(id)
         notificationGenerations[id] = nil
         notificationErrors[id] = nil
@@ -586,7 +577,7 @@ final class TimerCoordinator {
         case .paused:
             timers[index].resume(at: now, instant: instant)
             schedule(timers[index])
-        case .idle, .completed:
+        case .idle:
             do {
                 try timers[index].start(at: now, instant: instant)
                 schedule(timers[index])

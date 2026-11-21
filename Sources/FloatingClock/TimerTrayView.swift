@@ -16,7 +16,6 @@ final class TimerRowView: NSView {
     let deleteButton = TimerActionButton()
     let kindButton = TimerActionButton()
     let statusLabel = NSTextField(labelWithString: "")
-    let nextTargetButton = NSButton(title: "下一个该时刻", target: nil, action: nil)
     let resetButton = TimerActionButton()
     var onSign: (() -> Void)?
     var onPrimary: (() -> Void)?
@@ -31,8 +30,6 @@ final class TimerRowView: NSView {
     private var accentSign = true
     private var accentReadout = false
     private var hasError = false
-    private var statusBeforeNextButton: NSLayoutConstraint!
-    private var statusFullWidth: NSLayoutConstraint!
 
     init(timer: ClockTimer) {
         id = timer.id
@@ -78,12 +75,6 @@ final class TimerRowView: NSView {
         kindButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
         statusLabel.font = .systemFont(ofSize: 9)
         statusLabel.lineBreakMode = .byTruncatingTail
-        nextTargetButton.font = .systemFont(ofSize: 9)
-        nextTargetButton.isBordered = false
-        nextTargetButton.target = self
-        nextTargetButton.action = #selector(useNextTargetTime)
-        nextTargetButton.toolTip = "清除原日期，使用下一个该时刻（保留秒数）"
-        nextTargetButton.setAccessibilityLabel("使用下一个该时刻，清除原日期并保留秒数")
         let leftControls = NSStackView(views: [signButton, kindButton, resetButton])
         let rightControls = NSStackView(views: [primaryButton, deleteButton])
         for column in [leftControls, rightControls] {
@@ -94,20 +85,14 @@ final class TimerRowView: NSView {
         }
         let line = NSStackView(views: [leftControls, durationInput, targetInput, timeField, rightControls])
         line.orientation = .horizontal; line.alignment = .centerY; line.spacing = 4; line.distribution = .fill
-        for view in [line, statusLabel, nextTargetButton] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
-        statusBeforeNextButton = statusLabel.trailingAnchor.constraint(equalTo: nextTargetButton.leadingAnchor, constant: -2)
-        statusFullWidth = statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10)
-        statusFullWidth.isActive = true
+        for view in [line, statusLabel] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
         NSLayoutConstraint.activate([
             line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             line.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             line.centerYAnchor.constraint(equalTo: centerYAnchor),
             line.heightAnchor.constraint(equalToConstant: 38),
             statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            nextTargetButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            nextTargetButton.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor, constant: -1),
-            nextTargetButton.widthAnchor.constraint(equalToConstant: 76),
-            nextTargetButton.heightAnchor.constraint(equalToConstant: 16),
+            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             statusLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
             statusLabel.heightAnchor.constraint(equalToConstant: 10),
             leftControls.widthAnchor.constraint(equalToConstant: 20),
@@ -132,22 +117,20 @@ final class TimerRowView: NSView {
     func refresh(timer: ClockTimer, settings: ClockSettings, error: String?, now: Date = Date(),
                  instant: TimerInstant? = TimerInstant.current()) {
         let editing = timer.state == .idle
-        let draft = editing ? timer.draft : nil
-        let mode = draft?.mode ?? timer.mode
-        let inputKind = draft?.kind ?? timer.inputKind
-        let countsDown = editing ? mode == .countdown : timer.countsDown
+        let inputKind = timer.inputKind
+        let countsDown = timer.countsDown
         isIdle = editing
         currentInputKind = inputKind
         selectedAppearance = settings.appearance
         accentSign = countsDown || timer.isOvertime
-        accentReadout = timer.isOvertime || timer.state == .completed
+        accentReadout = timer.isOvertime
         hasError = error != nil
         let editingDuration = editing && inputKind == .duration
         let editingTarget = editing && inputKind == .targetTime
         durationInput.isHidden = !editingDuration
         targetInput.isHidden = !editingTarget
         timeField.isHidden = editing
-        if let draft { (inputKind == .duration ? durationInput : targetInput).update(draft: draft) }
+        if editing { (inputKind == .duration ? durationInput : targetInput).update(input: timer.input) }
         signButton.title = countsDown ? "+" : "−"
         signButton.isEnabled = timer.state != .running
         signButton.toolTip = "点击切换：＋ 倒计时，− 累计计时"
@@ -166,42 +149,22 @@ final class TimerRowView: NSView {
         primaryButton.toolTip = timer.state == .running ? "停止并保留当前时间" : (timer.state == .paused ? "继续计时" : "开始计时")
         primaryButton.setAccessibilityLabel(primaryButton.toolTip)
         kindButton.isHidden = !editing
-        kindButton.isEnabled = mode == .countdown
+        kindButton.isEnabled = timer.mode == .countdown
         let durationMode = inputKind == .duration
         kindButton.image = NSImage(systemSymbolName: durationMode ? "stopwatch" : "arrow.right",
                                   accessibilityDescription: durationMode ? "时长" : "到点时间")
         kindButton.toolTip = durationMode ? "时长 · 点击切换为到点时间" : "到点时间 · 点击切换为时长"
         kindButton.setAccessibilityLabel(kindButton.toolTip)
         resetButton.isHidden = editing || timer.state == .running
-        var statusHelp: String?
-        let targetDetail = editingTarget ? targetInput.targetDetail : nil
-        nextTargetButton.isHidden = !editingTarget || !targetInput.hasExplicitTargetDate
-        if nextTargetButton.isHidden {
-            statusBeforeNextButton.isActive = false
-            statusFullWidth.isActive = true
-        } else {
-            statusFullWidth.isActive = false
-            statusBeforeNextButton.isActive = true
-        }
-        if let error { statusLabel.stringValue = targetDetail.map { "\($0) · \(error)" } ?? error }
+        if let error { statusLabel.stringValue = error }
         else {
             switch timer.state {
-            case .idle:
-                if editingDuration, let preserved = durationInput.preservedDuration {
-                    statusLabel.stringValue = "原时长：\(settings.timerDisplayFormat.string(seconds: preserved, countingDown: countsDown))"
-                    statusHelp = "原时长：\(preserved)秒。旧时长超出输入范围；未修改时完整保留，修改小时或分钟将使用新时长。"
-                } else if editingDuration && durationInput.remainingSeconds > 0 {
-                    statusLabel.stringValue = "另含 \(durationInput.remainingSeconds)秒"
-                } else if let targetDetail {
-                    statusLabel.stringValue = targetDetail
-                    statusHelp = "原定到点时间：\(targetDetail)"
-                } else { statusLabel.stringValue = "" }
+            case .idle: statusLabel.stringValue = ""
             case .running: statusLabel.stringValue = timer.isOvertime ? "时间到了 · 正在累计超时" : (timer.mode == .elapsed ? "正在累计" : "倒计时中 · 到时通知")
             case .paused: statusLabel.stringValue = timer.isOvertime ? "超时已停止 · 可继续" : "已停止 · 可继续"
-            case .completed: statusLabel.stringValue = "时间到了"
             }
         }
-        statusLabel.toolTip = error ?? statusHelp ?? statusLabel.stringValue
+        statusLabel.toolTip = statusLabel.stringValue
         statusLabel.isHidden = statusLabel.stringValue.isEmpty
         applyAppearance()
     }
@@ -235,14 +198,8 @@ final class TimerRowView: NSView {
         kindButton.contentTintColor = ink.withAlphaComponent(0.65)
         resetButton.contentTintColor = ink.withAlphaComponent(0.65)
         deleteButton.contentTintColor = ink.withAlphaComponent(0.5)
-        nextTargetButton.contentTintColor = palette.accent
         statusLabel.textColor = hasError ? palette.error : (accentReadout ? palette.warning : ink.withAlphaComponent(0.55))
         needsDisplay = true
-    }
-
-    @objc private func useNextTargetTime() {
-        guard window?.makeFirstResponder(nil) != false else { return }
-        targetInput.useNextTargetTime()
     }
 
     @objc private func toggleSign() { window?.makeFirstResponder(nil); onSign?() }
