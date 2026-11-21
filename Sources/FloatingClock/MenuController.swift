@@ -2,7 +2,8 @@ import AppKit
 import ClockCore
 
 final class PercentageMenuView: NSView {
-    let slider: NSSlider
+    private let track = NativeSliderTrack(value: 0, range: 0...90, endpoints: .transparency)
+    var slider: NSSlider { track.slider }
     private let titleLabel: NSTextField
     private let valueLabel: NSTextField
     var onChange: ((Double) -> Void)?
@@ -15,31 +16,36 @@ final class PercentageMenuView: NSView {
         }
     }
 
-    init(title: String, controlSize: NSControl.ControlSize = .regular, help: String) {
-        slider = NSSlider(value: 0, minValue: 0, maxValue: 90, target: nil, action: nil)
+    init(title: String, help: String) {
         titleLabel = NSTextField(labelWithString: title)
         valueLabel = NSTextField(labelWithString: "")
-        let isSmall = controlSize == .small
-        let rowHeight: CGFloat = isSmall ? 42 : 58
-        let fontSize: CGFloat = isSmall ? 11 : 12
-        let labelY: CGFloat = isSmall ? 23 : 34
-        super.init(frame: CGRect(x: 0, y: 0, width: 286, height: rowHeight))
+        let fontSize: CGFloat = 12
+        super.init(frame: CGRect(x: 0, y: 0, width: 286, height: 0))
         titleLabel.font = .systemFont(ofSize: fontSize, weight: .medium)
-        titleLabel.frame = CGRect(x: 20, y: labelY, width: 184, height: 18)
-        addSubview(titleLabel)
         valueLabel.font = .monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
         valueLabel.alignment = .right
-        valueLabel.frame = CGRect(x: 212, y: labelY, width: 54, height: 18)
-        addSubview(valueLabel)
-        slider.controlSize = controlSize
-        slider.frame = CGRect(x: 18, y: isSmall ? 3 : 5, width: 250, height: isSmall ? 20 : 25)
-        slider.isContinuous = true
         slider.target = self
         slider.action = #selector(sliderChanged)
         slider.setAccessibilityLabel(title)
         slider.setAccessibilityHelp(help)
         slider.toolTip = help
-        addSubview(slider)
+        for view in [titleLabel, valueLabel, track] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -8),
+            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            valueLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
+            valueLabel.widthAnchor.constraint(equalToConstant: 42),
+            track.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            track.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            track.trailingAnchor.constraint(equalTo: valueLabel.trailingAnchor),
+            track.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
+        ])
+        setFrameSize(NSSize(width: frame.width, height: ceil(fittingSize.height)))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -63,9 +69,9 @@ final class MenuController: NSObject, NSMenuDelegate {
     let transparencyView = PercentageMenuView(title: "整体透明度", help: "联动背景和信息元素，中间档位的信息元素稍清晰。")
     let transparencyDisclosureButton = TransparencyDisclosureButton(horizontalInset: 20)
     let contentTransparencyView = PercentageMenuView(
-        title: "信息元素透明度", controlSize: .small, help: "单独调整刻度、指针、文字、分钟大字和计时器。")
+        title: "信息元素透明度", help: "单独调整刻度、指针、文字、分钟大字和计时器。")
     let backgroundTransparencyView = PercentageMenuView(
-        title: "背景透明度", controlSize: .small, help: "单独调整时钟底板和阴影。")
+        title: "背景透明度", help: "单独调整时钟底板和阴影。")
     private let layerTransparencyItems = [NSMenuItem(), NSMenuItem()]
     private var statusItem: NSStatusItem?
     private var lockItem: NSMenuItem!

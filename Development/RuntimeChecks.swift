@@ -85,14 +85,13 @@ enum RuntimeChecks {
         }
         let layerViews = [controller.contentTransparencyView, controller.backgroundTransparencyView]
         let layerRows = [advanced.contentTransparencyRow, advanced.backgroundTransparencyRow]
-        check(controller.transparencyView.slider.controlSize == .regular && advanced.transparencyRow.slider.controlSize == .regular &&
-              layerViews.allSatisfy { $0.slider.controlSize == .small } && layerRows.allSatisfy { $0.slider.controlSize == .small },
-              "overall transparency uses the regular native slider and both layers use small native sliders in both interfaces")
-        check(zip(layerViews, layerRows).allSatisfy { menuView, settingsRow in
-            let menuTitle = menuView.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == menuView.title }
-            let settingsTitle = settingsRow.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == settingsRow.title }
-            return menuTitle?.font?.pointSize == 11 && settingsTitle?.font?.pointSize == 11
-        }, "both interfaces use matching smaller labels for the layer sliders")
+        let sliders = ([controller.transparencyView] + layerViews).map(\.slider)
+            + ([advanced.transparencyRow] + layerRows
+               + [advanced.faceSizeRow, advanced.minuteOpacityRow, advanced.minuteSizeRow]).map(\.slider)
+        check(sliders.allSatisfy {
+            guard let track = $0.superview as? NativeSliderTrack else { return false }
+            return $0.controlSize == .regular && track.arrangedSubviews.compactMap { $0 as? NSImageView }.count == 2
+        }, "all nine sliders use the regular native control with two endpoint symbols")
         let menuDisclosure = controller.transparencyDisclosureButton
         let disclosureMenuItem = controller.menu.items.first { $0.view === menuDisclosure }
         check(disclosureMenuItem != nil && menuDisclosure.frame.width == controller.transparencyView.frame.width &&
@@ -113,8 +112,11 @@ enum RuntimeChecks {
         let settingsHeight = scroll.documentView?.frame.height ?? 0
         _ = menuDisclosure.sendAction(menuDisclosure.action, to: menuDisclosure.target)
         check(menuDisclosure.isExpanded && layerItems.allSatisfy { !$0.isHidden } &&
-              layerViews.allSatisfy { row in row.bounds.height < 50 && row.subviews.allSatisfy { row.bounds.contains($0.frame) } },
-              "expanding the menu disclosure reveals both layer sliders in compact rows")
+              layerViews.allSatisfy { row in
+                  row.layoutSubtreeIfNeeded()
+                  return row.bounds.height == controller.transparencyView.bounds.height &&
+                      row.subviews.allSatisfy { row.bounds.contains($0.frame) }
+              }, "expanding the menu disclosure reveals both layer sliders at the same height without clipping")
 
         check(controller.clockSlotItems.count == 3 && advanced.clockSlotPopup.numberOfItems == 3 &&
               controller.clockSlotItems.map(\.state) == [.on, .off, .off],

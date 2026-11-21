@@ -6,9 +6,11 @@ private final class SettingsDocumentView: NSView {
 }
 
 final class SettingsSliderRow: NSView {
-    let slider: NSSlider
+    private let track: NativeSliderTrack
+    var slider: NSSlider { track.slider }
     private let titleLabel: NSTextField
     private let valueLabel = NSTextField(labelWithString: "")
+    private var endpointLabels: [NSTextField] = []
     private let suffix: String
     var onChange: ((Double) -> Void)?
 
@@ -22,64 +24,66 @@ final class SettingsSliderRow: NSView {
 
     var isEnabled = true {
         didSet {
-            slider.isEnabled = isEnabled
-            alphaValue = isEnabled ? 1 : 0.45
+            track.isEnabled = isEnabled
+            titleLabel.textColor = isEnabled ? .labelColor : .disabledControlTextColor
+            valueLabel.textColor = isEnabled ? .labelColor : .disabledControlTextColor
+            for label in endpointLabels {
+                label.textColor = isEnabled ? .secondaryLabelColor : .disabledControlTextColor
+            }
         }
     }
 
     init(title: String, value: Double, range: ClosedRange<Double>, suffix: String = "%",
-         controlSize: NSControl.ControlSize = .regular, rangeLabels: (low: String, high: String)? = nil, help: String) {
-        slider = NSSlider(value: value, minValue: range.lowerBound, maxValue: range.upperBound,
-                          target: nil, action: nil)
+         endpoints: NativeSliderTrack.Endpoints = .transparency, rangeLabels: (low: String, high: String)? = nil,
+         help: String) {
+        track = NativeSliderTrack(value: value, range: range, endpoints: endpoints)
         titleLabel = NSTextField(labelWithString: title)
         self.suffix = suffix
         super.init(frame: .zero)
-        let fontSize: CGFloat = controlSize == .small ? 11 : 13
+        let fontSize = NSFont.systemFontSize
         titleLabel.font = .systemFont(ofSize: fontSize)
         valueLabel.font = .monospacedDigitSystemFont(ofSize: fontSize, weight: .medium)
         valueLabel.alignment = .right
-        slider.controlSize = controlSize
-        slider.isContinuous = true
         slider.target = self
         slider.action = #selector(sliderChanged)
         slider.setAccessibilityLabel(title)
         slider.setAccessibilityHelp(help)
         toolTip = help
-        for view in [titleLabel, valueLabel, slider] {
+        for view in [titleLabel, valueLabel, track] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: topAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: track.leadingAnchor, constant: -8),
+            titleLabel.centerYAnchor.constraint(equalTo: track.centerYAnchor),
             valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
             valueLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
-            valueLabel.widthAnchor.constraint(equalToConstant: 70),
-            slider.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
-            slider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            slider.trailingAnchor.constraint(equalTo: trailingAnchor)
+            valueLabel.widthAnchor.constraint(equalToConstant: 42),
+            track.topAnchor.constraint(equalTo: topAnchor),
+            track.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 152),
+            track.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor, constant: -8)
         ])
         if let rangeLabels {
             let low = NSTextField(labelWithString: rangeLabels.low)
             let high = NSTextField(labelWithString: rangeLabels.high)
+            endpointLabels = [low, high]
             high.alignment = .right
-            for label in [low, high] {
+            for label in endpointLabels {
                 label.font = .systemFont(ofSize: 11)
                 label.textColor = .secondaryLabelColor
                 label.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(label)
             }
             NSLayoutConstraint.activate([
-                heightAnchor.constraint(greaterThanOrEqualToConstant: 72),
-                low.topAnchor.constraint(equalTo: slider.bottomAnchor, constant: 1),
-                low.leadingAnchor.constraint(equalTo: leadingAnchor),
-                low.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+                low.topAnchor.constraint(equalTo: track.bottomAnchor, constant: 2),
+                low.leadingAnchor.constraint(equalTo: track.leadingAnchor),
+                low.bottomAnchor.constraint(equalTo: bottomAnchor),
                 high.firstBaselineAnchor.constraint(equalTo: low.firstBaselineAnchor),
-                high.trailingAnchor.constraint(equalTo: trailingAnchor)
+                high.trailingAnchor.constraint(equalTo: track.trailingAnchor)
             ])
         } else {
-            slider.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -slider.alignmentRectInsets.bottom).isActive = true
+            track.bottomAnchor.constraint(equalTo: bottomAnchor).isActive = true
         }
         update(value)
     }
@@ -238,20 +242,20 @@ final class AdvancedSettingsWindowController: NSWindowController, NSWindowDelega
         title: "整体透明度", value: 20, range: 0...90,
         help: "重新联动背景和信息元素。中间档位的信息元素稍清晰，滑块两端使用相同透明度。")
     let contentTransparencyRow = SettingsSliderRow(
-        title: "信息元素透明度", value: 20, range: 0...90, controlSize: .small,
+        title: "信息元素透明度", value: 20, range: 0...90,
         help: "单独调整刻度、指针、文字、分钟大字和计时器。")
     let backgroundTransparencyRow = SettingsSliderRow(
-        title: "背景透明度", value: 20, range: 0...90, controlSize: .small,
+        title: "背景透明度", value: 20, range: 0...90,
         help: "单独调整时钟底板和阴影。")
     let faceSizeRow = SettingsSliderRow(
         title: "时钟大小", value: Double(ClockLayout.minimumFaceSize), range: Double(ClockLayout.minimumFaceSize)...Double(ClockLayout.maximumFaceSize), suffix: "",
-        rangeLabels: ("260 · 小号", "420 · 大号"), help: "调整整个表盘的大小，最小尺寸与计时区宽度对齐。")
+        endpoints: .dialSize, rangeLabels: ("260 · 小号", "420 · 大号"), help: "调整整个表盘的大小，最小尺寸与计时区宽度对齐。")
     let minuteOpacityRow = SettingsSliderRow(
         title: "大字浓度", value: 40, range: 0...100,
-        rangeLabels: ("0% · 透明", "100% · 实色"), help: "只改变分钟大字的浓度，不影响背景透明度。")
+        endpoints: .opacity, rangeLabels: ("0% · 透明", "100% · 实色"), help: "只改变分钟大字的浓度，不影响背景透明度。")
     let minuteSizeRow = SettingsSliderRow(
         title: "大字大小", value: 100, range: 40...100,
-        rangeLabels: ("40% · 较小", "100% · 最大"), help: "相对于表盘内可用空间的大小，数字始终居中。")
+        endpoints: .textSize, rangeLabels: ("40% · 较小", "100% · 最大"), help: "相对于表盘内可用空间的大小，数字始终居中。")
     var settings: ClockSettings { didSet { refresh() } }
     var onSettingsChanged: ((ClockSettings) -> Void)?
     var onMoveToCurrentScreen: (() -> Void)?
