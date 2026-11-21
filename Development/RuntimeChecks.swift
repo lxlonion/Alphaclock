@@ -1027,7 +1027,7 @@ enum RuntimeChecks {
                             let controls = [row.signButton, row.kindButton, row.primaryButton, row.deleteButton].filter { !$0.isHidden }
                             let input = row.durationInput.convert(row.durationInput.bounds, to: row)
                             return row.layer?.cornerCurve == .continuous &&
-                                abs((row.layer?.cornerRadius ?? 0) - CardGeometry.innerRadius(height: row.bounds.height)) < 0.01 &&
+                                row.layer?.cornerRadius == CardGeometry.timerRowCornerRadius(height: row.bounds.height) &&
                                 abs(row.frame.minX - gap) < 0.01 && abs(tray.bounds.maxX - row.frame.maxX - gap) < 0.01 &&
                                 input.width >= 180 && controls.allSatisfy { button in
                                     let frame = button.convert(button.bounds, to: row)
@@ -1042,14 +1042,14 @@ enum RuntimeChecks {
                     }
                     panel.face.layoutSubtreeIfNeeded()
                     check(geometryOK && panel.face.cardLayer?.cornerCurve == .continuous &&
-                          panel.face.cardLayer?.cornerRadius == CardGeometry.outerRadius &&
-                          CardGeometry.innerRadius(height: 48) == 24,
-                          "\(appearance.rawValue) \(Int(size)) \(above ? "above" : "below") uses continuous linked radii and eight-point row insets at 1–3 rows without control overlap")
+                          panel.face.cardLayer?.cornerRadius == CardGeometry.outerRadius,
+                          "\(appearance.rawValue) \(Int(size)) \(above ? "above" : "below") uses continuous corners and eight-point row insets at 1–3 rows without control overlap")
                     let image = bitmap()
                     let outer = NSBezierPath(roundedRect: panel.face.bounds.insetBy(dx: ClockLayout.padding, dy: ClockLayout.padding),
                                              xRadius: radius, yRadius: radius)
                     let rowsFit = panel.timerTray.rows.allSatisfy { row in
-                        let shape = NSBezierPath(roundedRect: row.bounds.insetBy(dx: 1, dy: 1), xRadius: 13, yRadius: 13)
+                        let insetRadius = max(0, (row.layer?.cornerRadius ?? 0) - 1)
+                        let shape = NSBezierPath(roundedRect: row.bounds.insetBy(dx: 1, dy: 1), xRadius: insetRadius, yRadius: insetRadius)
                         return stride(from: 0.0, through: row.bounds.width, by: 2).allSatisfy { x in
                             stride(from: 0.0, through: row.bounds.height, by: 2).allSatisfy { y in
                                 let point = CGPoint(x: x, y: y)
@@ -1115,7 +1115,7 @@ enum RuntimeChecks {
                         let frame = button.convert(button.bounds, to: row)
                         return row.bounds.contains(frame) && !frame.intersects(input)
                     } && (row.statusLabel.isHidden || row.bounds.contains(row.statusLabel.frame)) &&
-                        row.layer?.cornerRadius == CardGeometry.innerRadius(height: row.bounds.height)
+                        row.layer?.cornerRadius == CardGeometry.timerRowCornerRadius(height: row.bounds.height)
                     if timer.state == .idle { allFit = allFit && input.width >= 180 }
                 }
                 check(allFit, "\(appearance.rawValue) \(Int(size)) idle four digits, target, running, paused and error controls fit without overlapping")

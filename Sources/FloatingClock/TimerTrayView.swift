@@ -110,7 +110,7 @@ final class TimerRowView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer?.cornerRadius = CardGeometry.innerRadius(height: bounds.height)
+        layer?.cornerRadius = CardGeometry.timerRowCornerRadius(height: bounds.height)
         CATransaction.commit()
     }
 

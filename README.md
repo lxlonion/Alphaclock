@@ -352,7 +352,7 @@ FloatingClock/
 │       ├── AppDelegate.swift           # 应用生命周期和状态协调
 │       ├── ClockPanel.swift            # 漂浮窗口、穿透、显示与隐藏
 │       ├── ClockFaceView.swift         # 表盘与指针绘制
-│       ├── CardGeometry.swift          # 外卡与计时行的间距、关联圆角
+│       ├── CardGeometry.swift          # 外卡与计时行的圆角、间距
 │       ├── MinuteNumerals.swift        # 分钟数字字形与缩放
 │       ├── MenuController.swift        # 菜单栏和三项快捷菜单
 │       ├── AdvancedSettingsWindowController.swift
