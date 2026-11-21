@@ -28,9 +28,13 @@ final class NativeSliderTrack: NSStackView {
         }
     }
 
-    init(value: Double, range: ClosedRange<Double>, endpoints: Endpoints) {
-        slider = NSSlider(value: value, minValue: range.lowerBound, maxValue: range.upperBound,
-                          target: nil, action: nil)
+    init(value: Double, range: ClosedRange<Double>, endpoints: Endpoints, glassFeedback: SliderGlassFeedback? = nil) {
+        if #available(macOS 26.0, *), let glassFeedback {
+            slider = GlassFeedbackSlider(value: value, range: range, feedback: glassFeedback)
+        } else {
+            slider = NSSlider(value: value, minValue: range.lowerBound, maxValue: range.upperBound,
+                              target: nil, action: nil)
+        }
         super.init(frame: .zero)
         orientation = .horizontal
         alignment = .centerY

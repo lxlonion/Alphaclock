@@ -4,6 +4,122 @@ import ClockCore
 @testable import FloatingClock
 
 final class NativeSliderLayoutTests: XCTestCase {
+    func testGlassFeedbackIsLimitedToTransparencyAndNumeralOpacity() {
+        _ = NSApplication.shared
+        let settings = AdvancedSettingsWindowController(settings: ClockSettings())
+        let menu = MenuController(settings: ClockSettings(), includeStatusItem: false)
+        let transparencySliders = [settings.transparencyRow, settings.contentTransparencyRow,
+                                   settings.backgroundTransparencyRow, settings.minuteOpacityRow].map(\.slider)
+            + [menu.transparencyView, menu.contentTransparencyView, menu.backgroundTransparencyView].map(\.slider)
+        for slider in transparencySliders {
+            if #available(macOS 26.0, *) {
+                XCTAssertTrue(slider is GlassFeedbackSlider, slider.accessibilityLabel() ?? "")
+            } else {
+                XCTAssertTrue(type(of: slider) == NSSlider.self, slider.accessibilityLabel() ?? "")
+            }
+        }
+        for slider in [settings.faceSizeRow, settings.minuteSizeRow].map(\.slider) {
+            XCTAssertTrue(type(of: slider) == NSSlider.self, slider.accessibilityLabel() ?? "")
+        }
+    }
+
+    func testGlassFeedbackRemovesWhiteFillAtDisplayed67PercentForEitherPreset() {
+        for feedback in [SliderGlassFeedback.subtle, .strong] {
+            XCTAssertEqual(feedback.whiteFill(at: 60), feedback.pressedFill)
+            let middle = feedback.whiteFill(at: 63)
+            let nearlyClear = feedback.whiteFill(at: 66)
+            XCTAssertLessThan(middle, feedback.pressedFill)
+            XCTAssertLessThan(nearlyClear, middle)
+            XCTAssertGreaterThan(nearlyClear, 0)
+            XCTAssertEqual(feedback.whiteFill(at: 66.49), nearlyClear)
+            for value in [66.5, 67, 90, 100] {
+                XCTAssertEqual(feedback.whiteFill(at: value), 0)
+            }
+        }
+    }
+
+    func testGlassFeedbackFollowsNativeTrackClickAndRestoresNativeKnobOnRelease() throws {
+        guard #available(macOS 26.0, *) else {
+            throw XCTSkip("Liquid Glass requires macOS 26 or later.")
+        }
+        let app = NSApplication.shared
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+        let controller = AdvancedSettingsWindowController(settings: ClockSettings())
+        let window = try XCTUnwrap(controller.window)
+        let slider = try XCTUnwrap(controller.transparencyRow.slider as? GlassFeedbackSlider)
+        let glass = try XCTUnwrap(slider.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        let mask = try XCTUnwrap(glass.contentView?.layer)
+        let cell = try XCTUnwrap(slider.cell as? NSSliderCell)
+        XCTAssertTrue(glass.isHidden)
+        XCTAssertLessThan(SliderGlassFeedback.strong.pressedFill, SliderGlassFeedback.subtle.pressedFill)
+
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        let initial = slider.doubleValue
+        let knob = cell.knobRect(flipped: slider.isFlipped)
+        var changes: [(value: Double, knobX: CGFloat, glassX: CGFloat)] = []
+        var checkedFullGlass = false
+        controller.onSettingsChanged = { settings in
+            if !checkedFullGlass {
+                checkedFullGlass = true
+                for (value, isClear) in [(66.0, false), (67.0, true), (90.0, true), (66.0, false)] {
+                    controller.transparencyRow.update(value)
+                    XCTAssertFalse(glass.isHidden, "Value \(value)")
+                    if isClear {
+                        XCTAssertEqual(mask.opacity, 0, "Value \(value)")
+                        XCTAssertTrue(mask.animationKeys()?.isEmpty ?? true)
+                    } else {
+                        XCTAssertGreaterThan(mask.opacity, 0, "Value \(value)")
+                    }
+                    XCTAssertEqual(glass.frame.midX, cell.knobRect(flipped: slider.isFlipped).midX, accuracy: 1)
+                }
+                controller.transparencyRow.update(settings.transparency)
+            }
+            if !glass.isHidden {
+                changes.append((settings.transparency, cell.knobRect(flipped: slider.isFlipped).midX, glass.frame.midX))
+            }
+        }
+
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                            timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                            clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+        }
+        for x in [slider.bounds.midX, slider.bounds.width * 0.62, slider.bounds.width * 0.70] {
+            let point = slider.convert(NSPoint(x: x, y: knob.midY), to: nil)
+            let down = try event(.leftMouseDown, at: point)
+            let up = try event(.leftMouseUp, at: point)
+            app.postEvent(up, atStart: true)
+            slider.mouseDown(with: down)
+            XCTAssertEqual(mask.opacity, 1)
+        }
+
+        let first = try XCTUnwrap(changes.first)
+        let last = try XCTUnwrap(changes.last)
+        XCTAssertTrue(checkedFullGlass)
+        XCTAssertGreaterThan(first.value, initial)
+        XCTAssertGreaterThan(first.glassX, knob.midX)
+        XCTAssertGreaterThan(last.value, first.value)
+        XCTAssertGreaterThan(last.glassX, first.glassX)
+        for change in changes {
+            XCTAssertEqual(change.glassX, change.knobX, accuracy: 1)
+        }
+
+        let restored = expectation(description: "Native knob returns during menu event tracking")
+        let check = Timer(timeInterval: 0.3, repeats: false) { _ in
+            XCTAssertTrue(glass.isHidden)
+            restored.fulfill()
+        }
+        RunLoop.main.add(check, forMode: .eventTracking)
+        let deadline = Date(timeIntervalSinceNow: 1)
+        while check.isValid && Date() < deadline {
+            RunLoop.main.run(mode: .eventTracking, before: deadline)
+        }
+        wait(for: [restored], timeout: 2)
+    }
+
     func testSettingsSliderTracksShareNativeSizeAndAlignment() throws {
         _ = NSApplication.shared
         var settings = ClockSettings()

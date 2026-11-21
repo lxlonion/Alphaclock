@@ -2,7 +2,7 @@ import AppKit
 import ClockCore
 
 final class PercentageMenuView: NSView {
-    private let track = NativeSliderTrack(value: 0, range: 0...90, endpoints: .transparency)
+    private let track = NativeSliderTrack(value: 0, range: 0...90, endpoints: .transparency, glassFeedback: .preview)
     var slider: NSSlider { track.slider }
     private let titleLabel: NSTextField
     private let valueLabel: NSTextField

@@ -35,8 +35,8 @@ final class SettingsSliderRow: NSView {
 
     init(title: String, value: Double, range: ClosedRange<Double>, suffix: String = "%",
          endpoints: NativeSliderTrack.Endpoints = .transparency, rangeLabels: (low: String, high: String)? = nil,
-         help: String) {
-        track = NativeSliderTrack(value: value, range: range, endpoints: endpoints)
+         glassFeedback: SliderGlassFeedback? = nil, help: String) {
+        track = NativeSliderTrack(value: value, range: range, endpoints: endpoints, glassFeedback: glassFeedback)
         titleLabel = NSTextField(labelWithString: title)
         self.suffix = suffix
         super.init(frame: .zero)
@@ -239,20 +239,21 @@ final class AdvancedSettingsWindowController: NSWindowController, NSWindowDelega
     let dateButton = NSButton(checkboxWithTitle: "显示日期与星期", target: nil, action: nil)
     let minuteNumeralsButton = NSButton(checkboxWithTitle: "显示分钟大字", target: nil, action: nil)
     let transparencyRow = SettingsSliderRow(
-        title: "整体透明度", value: 20, range: 0...90,
+        title: "整体透明度", value: 20, range: 0...90, glassFeedback: .preview,
         help: "重新联动背景和信息元素。中间档位的信息元素稍清晰，滑块两端使用相同透明度。")
     let contentTransparencyRow = SettingsSliderRow(
-        title: "信息元素透明度", value: 20, range: 0...90,
+        title: "信息元素透明度", value: 20, range: 0...90, glassFeedback: .preview,
         help: "单独调整刻度、指针、文字、分钟大字和计时器。")
     let backgroundTransparencyRow = SettingsSliderRow(
-        title: "背景透明度", value: 20, range: 0...90,
+        title: "背景透明度", value: 20, range: 0...90, glassFeedback: .preview,
         help: "单独调整时钟底板和阴影。")
     let faceSizeRow = SettingsSliderRow(
         title: "时钟大小", value: Double(ClockLayout.minimumFaceSize), range: Double(ClockLayout.minimumFaceSize)...Double(ClockLayout.maximumFaceSize), suffix: "",
         endpoints: .dialSize, rangeLabels: ("260 · 小号", "420 · 大号"), help: "调整整个表盘的大小，最小尺寸与计时区宽度对齐。")
     let minuteOpacityRow = SettingsSliderRow(
         title: "大字浓度", value: 40, range: 0...100,
-        endpoints: .opacity, rangeLabels: ("0% · 透明", "100% · 实色"), help: "只改变分钟大字的浓度，不影响背景透明度。")
+        endpoints: .opacity, rangeLabels: ("0% · 透明", "100% · 实色"), glassFeedback: .preview,
+        help: "只改变分钟大字的浓度，不影响背景透明度。")
     let minuteSizeRow = SettingsSliderRow(
         title: "大字大小", value: 100, range: 40...100,
         endpoints: .textSize, rangeLabels: ("40% · 较小", "100% · 最大"), help: "相对于表盘内可用空间的大小，数字始终居中。")
