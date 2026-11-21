@@ -26,7 +26,8 @@ final class TimerNumberInput: NSView, NSTextFieldDelegate {
     private let unitLabel: NSTextField
     private let maximum: Int
     private var isStepping = false
-    var onChange: (() -> Void)?
+    private var hasValidTextEdit = false
+    var onChange: ((_ isUserEdit: Bool) -> Void)?
     var onTextChange: ((String) -> Void)?
     var onSubmit: (() -> Void)?
     var value: Int { Int(field.currentEditor()?.string ?? "") ?? field.integerValue }
@@ -107,15 +108,20 @@ final class TimerNumberInput: NSView, NSTextFieldDelegate {
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
+        let isUserEdit = hasValidTextEdit
+        hasValidTextEdit = false
         field.integerValue = min(maximum, max(0, value))
         stepper.integerValue = field.integerValue
-        if !isStepping { onChange?() }
+        if !isStepping { onChange?(isUserEdit) }
     }
 
     func controlTextDidChange(_ obj: Notification) {
         let text = field.currentEditor()?.string ?? field.stringValue
         if let number = Int(text), (0...maximum).contains(number) {
             stepper.integerValue = number
+            hasValidTextEdit = true
+        } else {
+            hasValidTextEdit = false
         }
         onTextChange?(text)
     }
@@ -129,12 +135,13 @@ final class TimerNumberInput: NSView, NSTextFieldDelegate {
 
     @objc private func step() {
         let selected = stepper.integerValue
+        let isUserEdit = selected != value || hasValidTextEdit
         isStepping = true
         defer { isStepping = false }
         guard window?.makeFirstResponder(nil) != false else { return }
         field.integerValue = selected
         stepper.integerValue = selected
-        onChange?()
+        onChange?(isUserEdit)
     }
 }
 
@@ -143,7 +150,7 @@ final class TimerTimeInput: NSStackView {
     let minutes: TimerNumberInput
     let kind: ClockTimerInput
     private var input: String?
-    private var displayedInput: (text: String, hours: Int, minutes: Int)?
+    private var displayedValues: (hours: Int, minutes: Int)?
     var onChange: ((String) -> Void)?
     var onSubmit: (() -> Void)?
 
@@ -159,7 +166,7 @@ final class TimerTimeInput: NSStackView {
         addArrangedSubview(hours)
         addArrangedSubview(minutes)
         for input in [hours, minutes] {
-            input.onChange = { [weak self] in self?.commit() }
+            input.onChange = { [weak self] isUserEdit in self?.commit(isUserEdit: isUserEdit) }
             input.onSubmit = { [weak self] in self?.onSubmit?() }
         }
         setAccessibilityLabel(kind == .duration ? "计时时长" : "到点时间")
@@ -169,7 +176,7 @@ final class TimerTimeInput: NSStackView {
         if kind == .targetTime {
             hours.onTextChange = { [weak self] in self?.hourTextChanged($0) }
             minutes.onTextChange = { [weak self] text in
-                if let value = Int(text), (0...59).contains(value) { self?.commit() }
+                if let value = Int(text), (0...59).contains(value) { self?.commit(isUserEdit: true) }
             }
         }
     }
@@ -192,7 +199,7 @@ final class TimerTimeInput: NSStackView {
             hour = min(TimerInputParser.maximumDurationFieldValue, seconds / 3600)
             minute = (seconds - hour * 3600) / 60
         }
-        displayedInput = (input, hour, minute)
+        displayedValues = (hour, minute)
         hours.update(value: hour)
         minutes.update(value: minute)
     }
@@ -202,22 +209,23 @@ final class TimerTimeInput: NSStackView {
         minutes.apply(palette: palette)
     }
 
-    func commit() {
+    func commit(isUserEdit: Bool = false) {
         guard let input else { return }
+        defer { DispatchQueue.main.async { [weak self] in self?.updateFields() } }
         let hour = hours.value
         let minute = minutes.value
+        let valuesChanged = displayedValues.map { $0.hours != hour || $0.minutes != minute } ?? true
+        guard isUserEdit || valuesChanged else { return }
         let text: String
-        if let displayedInput, hour == displayedInput.hours, minute == displayedInput.minutes {
-            text = displayedInput.text
-        } else if kind == .targetTime {
+        if kind == .targetTime {
             guard (0...23).contains(hour), (0...59).contains(minute) else { return }
             text = String(format: "%02d:%02d", hour, minute)
         } else {
+            guard valuesChanged || (try? TimerInputParser.duration(input)) == nil else { return }
             let total = TimeInterval(hour * 3600 + minute * 60)
             text = "\(total)秒"
         }
         if text != input { onChange?(text) }
-        DispatchQueue.main.async { [weak self] in self?.updateFields() }
     }
 
     private func hourTextChanged(_ text: String) {
@@ -226,10 +234,10 @@ final class TimerTimeInput: NSStackView {
            (0...23).contains(hour), (0...59).contains(minute) {
             hours.field.currentEditor()?.string = String(text.prefix(2))
             minutes.update(value: minute)
-            commit()
+            commit(isUserEdit: true)
             focusMinutes()
         } else if let hour = Int(text), (0...23).contains(hour) {
-            commit()
+            commit(isUserEdit: true)
             if text.count == 2 { focusMinutes() }
         }
     }

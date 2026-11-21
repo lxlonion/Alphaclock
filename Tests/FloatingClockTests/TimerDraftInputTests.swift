@@ -260,6 +260,55 @@ final class TimerDraftInputTests: XCTestCase {
         }
     }
 
+    func testPastingMidnightReplacesUnsupportedTargetAndStartsOnReturn() throws {
+        let input = "12:34:56"
+        let session = try DraftSession(input: input, kind: .targetTime, now: now)
+        let row = session.row
+        let hourEditor = try session.focus(row.targetInput.hours)
+        XCTAssertEqual(hourEditor.string, "00")
+        session.leaveEditing()
+        row.primaryButton.performClick(nil)
+        XCTAssertEqual(session.savedTimer?.input, input)
+        XCTAssertEqual(session.timer.state, .idle)
+
+        let editor = try session.focus(row.targetInput.hours)
+        editor.insertText("0000", replacementRange: editor.selectedRange())
+        let minuteEditor = try XCTUnwrap(row.targetInput.minutes.field.currentEditor() as? NSTextView)
+        XCTAssertEqual(minuteEditor.string, "00")
+        XCTAssertEqual(session.savedTimer?.input, "00:00")
+        minuteEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+
+        let refreshed = expectation(description: "Deferred field update")
+        DispatchQueue.main.async { refreshed.fulfill() }
+        wait(for: [refreshed], timeout: 1)
+        let deadline = try TimerInputParser.targetDate("00:00", now: now)
+        XCTAssertEqual(session.savedTimer?.input, "00:00")
+        XCTAssertEqual(session.timer.state, .running)
+        XCTAssertEqual(session.timer.deadline, deadline)
+        XCTAssertEqual(session.notifications.scheduled.map(\.deadline), [deadline])
+    }
+
+    func testEnteringZeroReplacesUnsupportedElapsedDuration() throws {
+        let input = "-0"
+        let session = try DraftSession(input: input, mode: .elapsed, now: now)
+        let row = session.row
+        let rejected = try session.focus(row.durationInput.minutes)
+        rejected.insertText("-5", replacementRange: rejected.selectedRange())
+        XCTAssertEqual(rejected.string, "0")
+        session.leaveEditing()
+        row.primaryButton.performClick(nil)
+        XCTAssertEqual(session.savedTimer?.input, input)
+        XCTAssertEqual(session.timer.state, .idle)
+
+        let editor = try session.enter("0", in: row.durationInput.minutes)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(session.savedTimer?.input, "0.0秒")
+        XCTAssertEqual(session.timer.state, .running)
+        XCTAssertEqual(session.timer.mode, .elapsed)
+        XCTAssertEqual(session.timer.duration, 0)
+        XCTAssertTrue(session.notifications.scheduled.isEmpty)
+    }
+
     func testKindButtonRestoresDefaultCountdownDurationFromTarget() throws {
         let session = try DraftSession(input: "12:34", kind: .targetTime, now: now)
         session.row.kindButton.performClick(nil)
