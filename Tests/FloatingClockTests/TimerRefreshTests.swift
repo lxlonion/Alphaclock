@@ -213,7 +213,7 @@ final class TimerRefreshTests: XCTestCase {
         let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
         let lightPalette = ClockPalette(.system, effectiveAppearance: light)
         let darkPalette = ClockPalette(.system, effectiveAppearance: dark)
-        let lightOvertime = NSColor(srgbRed: 1, green: 114.0 / 255, blue: 4.0 / 255, alpha: 1)
+        let lightOvertime = NSColor(srgbRed: 1, green: 135.0 / 255, blue: 53.0 / 255, alpha: 1)
         var settings = ClockSettings()
         settings.appearance = .system
         panel.appearance = light
