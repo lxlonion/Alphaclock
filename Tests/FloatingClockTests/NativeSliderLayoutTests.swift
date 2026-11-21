@@ -212,7 +212,7 @@ final class NativeSliderLayoutTests: XCTestCase {
         }
     }
 
-    func testMenuSliderTracksShareNativeSizeAndAlignment() throws {
+    func testMenuEmphasizesTheMainSliderWithoutChangingTrackSizeOrAlignment() throws {
         _ = NSApplication.shared
         let controller = MenuController(settings: ClockSettings(), includeStatusItem: false)
         let rows = [controller.transparencyView, controller.contentTransparencyView, controller.backgroundTransparencyView]
@@ -222,16 +222,30 @@ final class NativeSliderLayoutTests: XCTestCase {
             XCTAssertTrue(row.bounds.contains(track.frame))
             XCTAssertGreaterThan(row.bounds.height, track.frame.height)
         }
-        try assertAlignedTracks(rows.map(\.slider), in: nil)
+        try assertAlignedTracks(rows.map(\.slider), in: nil, firstSize: .large)
+
+        if #available(macOS 26.0, *) {
+            let primary = rows[0].slider
+            let secondary = rows[1].slider
+            let primaryCell = try XCTUnwrap(primary.cell as? NSSliderCell)
+            let secondaryCell = try XCTUnwrap(secondary.cell as? NSSliderCell)
+            XCTAssertEqual(primaryCell.barRect(flipped: primary.isFlipped).size,
+                           secondaryCell.barRect(flipped: secondary.isFlipped).size)
+            let primaryKnob = primaryCell.knobRect(flipped: primary.isFlipped)
+            let secondaryKnob = secondaryCell.knobRect(flipped: secondary.isFlipped)
+            XCTAssertGreaterThan(primaryKnob.width, secondaryKnob.width)
+            XCTAssertGreaterThan(primaryKnob.height, secondaryKnob.height)
+        }
     }
 
     private func assertAlignedTracks(_ sliders: [NSSlider], in ancestor: NSView?,
+                                     firstSize: NSControl.ControlSize = .regular,
                                      file: StaticString = #filePath, line: UInt = #line) throws {
         let native = NSSlider(value: 0, minValue: 0, maxValue: 90, target: nil, action: nil)
-        native.controlSize = .regular
         let first = try XCTUnwrap(sliders.first, file: file, line: line)
         let firstRect = first.convert(first.bounds, to: ancestor)
-        for slider in sliders {
+        for (index, slider) in sliders.enumerated() {
+            native.controlSize = index == 0 ? firstSize : .regular
             let track = try XCTUnwrap(slider.superview as? NativeSliderTrack, file: file, line: line)
             let icons = track.arrangedSubviews.compactMap { $0 as? NSImageView }
             let rect = slider.convert(slider.bounds, to: ancestor)

@@ -90,8 +90,9 @@ enum RuntimeChecks {
                + [advanced.faceSizeRow, advanced.minuteOpacityRow, advanced.minuteSizeRow]).map(\.slider)
         check(sliders.allSatisfy {
             guard let track = $0.superview as? NativeSliderTrack else { return false }
-            return $0.controlSize == .regular && track.arrangedSubviews.compactMap { $0 as? NSImageView }.count == 2
-        }, "all nine sliders use the regular native control with two endpoint symbols")
+            let expectedSize: NSControl.ControlSize = $0 === controller.transparencyView.slider ? .large : .regular
+            return $0.controlSize == expectedSize && track.arrangedSubviews.compactMap { $0 as? NSImageView }.count == 2
+        }, "the menu's main transparency slider is large while other sliders remain regular, all with native controls and endpoint symbols")
         let menuDisclosure = controller.transparencyDisclosureButton
         let disclosureMenuItem = controller.menu.items.first { $0.view === menuDisclosure }
         check(disclosureMenuItem != nil && menuDisclosure.frame.width == controller.transparencyView.frame.width &&

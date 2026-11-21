@@ -2,7 +2,7 @@ import AppKit
 import ClockCore
 
 final class PercentageMenuView: NSView {
-    private let track = NativeSliderTrack(value: 0, range: 0...90, endpoints: .transparency, glassFeedback: .preview)
+    private let track: NativeSliderTrack
     var slider: NSSlider { track.slider }
     private let titleLabel: NSTextField
     private let valueLabel: NSTextField
@@ -16,12 +16,14 @@ final class PercentageMenuView: NSView {
         }
     }
 
-    init(title: String, help: String) {
+    init(title: String, isPrimary: Bool = false, help: String) {
+        track = NativeSliderTrack(value: 0, range: 0...90, endpoints: .transparency,
+                                  controlSize: isPrimary ? .large : .regular, glassFeedback: .preview)
         titleLabel = NSTextField(labelWithString: title)
         valueLabel = NSTextField(labelWithString: "")
         let fontSize: CGFloat = 12
         super.init(frame: CGRect(x: 0, y: 0, width: 286, height: 0))
-        titleLabel.font = .systemFont(ofSize: fontSize, weight: .medium)
+        titleLabel.font = .systemFont(ofSize: fontSize, weight: isPrimary ? .semibold : .medium)
         valueLabel.font = .monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
         valueLabel.alignment = .right
         slider.target = self
@@ -66,7 +68,7 @@ final class PercentageMenuView: NSView {
 final class MenuController: NSObject, NSMenuDelegate {
     let menu = NSMenu()
     let quickMenu = NSMenu()
-    let transparencyView = PercentageMenuView(title: "整体透明度", help: "联动背景和信息元素，中间档位的信息元素稍清晰。")
+    let transparencyView = PercentageMenuView(title: "整体透明度", isPrimary: true, help: "联动背景和信息元素，中间档位的信息元素稍清晰。")
     let transparencyDisclosureButton = TransparencyDisclosureButton(horizontalInset: 20)
     let contentTransparencyView = PercentageMenuView(
         title: "信息元素透明度", help: "单独调整刻度、指针、文字、分钟大字和计时器。")
