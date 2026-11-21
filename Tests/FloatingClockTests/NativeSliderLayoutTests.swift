@@ -259,9 +259,11 @@ final class NativeSliderLayoutTests: XCTestCase {
             let roles = NSAccessibility.unignoredChildren(from: [track])
                 .compactMap { ($0 as? NSAccessibilityProtocol)?.accessibilityRole() }
             XCTAssertEqual(roles, [.slider], file: file, line: line)
+            let sliderAlignment = slider.alignmentRect(forFrame: slider.frame)
             for icon in icons {
                 XCTAssertNotNil(icon.image, file: file, line: line)
-                XCTAssertEqual(icon.frame.midY, slider.frame.midY, accuracy: 1, file: file, line: line)
+                let iconAlignment = icon.alignmentRect(forFrame: icon.frame)
+                XCTAssertEqual(iconAlignment.midY, sliderAlignment.midY, accuracy: 1, file: file, line: line)
             }
         }
     }
