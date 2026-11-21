@@ -60,6 +60,7 @@ final class NativeSliderLayoutTests: XCTestCase {
         let knob = cell.knobRect(flipped: slider.isFlipped)
         var changes: [(value: Double, knobX: CGFloat, glassX: CGFloat)] = []
         var checkedFullGlass = false
+        var checkedTrackAlignment = false
         controller.onSettingsChanged = { settings in
             if !checkedFullGlass {
                 checkedFullGlass = true
@@ -74,6 +75,23 @@ final class NativeSliderLayoutTests: XCTestCase {
                     }
                     XCTAssertEqual(glass.frame.midX, cell.knobRect(flipped: slider.isFlipped).midX, accuracy: 1)
                 }
+                controller.transparencyRow.update(settings.transparency)
+            }
+            if !checkedTrackAlignment {
+                checkedTrackAlignment = true
+                let originalDirection = slider.userInterfaceLayoutDirection
+                for direction in [NSUserInterfaceLayoutDirection.leftToRight, .rightToLeft] {
+                    slider.userInterfaceLayoutDirection = direction
+                    for value in [20.0, 45.0, 80.0] {
+                        controller.transparencyRow.update(value)
+                        do {
+                            try self.assertTrackFillsToKnobCenter(slider, cell: cell)
+                        } catch {
+                            XCTFail("Could not draw track at \(value): \(error)")
+                        }
+                    }
+                }
+                slider.userInterfaceLayoutDirection = originalDirection
                 controller.transparencyRow.update(settings.transparency)
             }
             if !glass.isHidden {
@@ -99,6 +117,7 @@ final class NativeSliderLayoutTests: XCTestCase {
         let first = try XCTUnwrap(changes.first)
         let last = try XCTUnwrap(changes.last)
         XCTAssertTrue(checkedFullGlass)
+        XCTAssertTrue(checkedTrackAlignment)
         XCTAssertGreaterThan(first.value, initial)
         XCTAssertGreaterThan(first.glassX, knob.midX)
         XCTAssertGreaterThan(last.value, first.value)
@@ -118,6 +137,38 @@ final class NativeSliderLayoutTests: XCTestCase {
             RunLoop.main.run(mode: .eventTracking, before: deadline)
         }
         wait(for: [restored], timeout: 2)
+    }
+
+    private func assertTrackFillsToKnobCenter(_ slider: NSSlider, cell: NSSliderCell,
+                                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let rect = cell.barRect(flipped: slider.isFlipped)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(ceil(slider.bounds.width)), pixelsHigh: Int(ceil(slider.bounds.height)),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        slider.effectiveAppearance.performAsCurrentDrawingAppearance {
+            cell.drawBar(inside: rect, flipped: slider.isFlipped)
+        }
+
+        let knobCenter = Int(cell.knobRect(flipped: slider.isFlipped).midX.rounded())
+        let y = bitmap.pixelsHigh - 1 - Int(rect.midY)
+        func color(at x: Int) throws -> NSColor {
+            try XCTUnwrap(bitmap.colorAt(x: x, y: y), file: file, line: line)
+        }
+        let left = try color(at: Int(rect.minX) + 8)
+        let right = try color(at: Int(rect.maxX) - 8)
+        XCTAssertNotEqual(left, right, file: file, line: line)
+        XCTAssertEqual(try color(at: knobCenter - 4), left, file: file, line: line)
+        XCTAssertEqual(try color(at: knobCenter + 4), right, file: file, line: line)
+        let fillsFromRight = slider.userInterfaceLayoutDirection == .rightToLeft
+        let filled = fillsFromRight ? right : left
+        let empty = fillsFromRight ? left : right
+        XCTAssertGreaterThan(filled.alphaComponent, empty.alphaComponent, file: file, line: line)
     }
 
     func testSettingsSliderTracksShareNativeSizeAndAlignment() throws {

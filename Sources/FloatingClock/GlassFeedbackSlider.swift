@@ -33,6 +33,30 @@ enum SliderGlassFeedback {
 final class GlassFeedbackSlider: NSSlider {
     private final class SliderCell: NSSliderCell {
         var showsNativeKnob = true
+        private let alignedTrackCell: NSSliderCell = {
+            let cell = NSSliderCell()
+            cell.minValue = 0
+            cell.maxValue = 1
+            return cell
+        }()
+
+        override func drawBar(inside rect: NSRect, flipped: Bool) {
+            guard !showsNativeKnob, rect.width > 0 else {
+                super.drawBar(inside: rect, flipped: flipped)
+                return
+            }
+            alignedTrackCell.controlSize = controlSize
+            alignedTrackCell.isEnabled = isEnabled
+            alignedTrackCell.isHighlighted = isHighlighted
+            let direction = controlView?.userInterfaceLayoutDirection ?? userInterfaceLayoutDirection
+            let knobCenter = knobRect(flipped: flipped).midX
+            let filledWidth = direction == .rightToLeft ? rect.maxX - knobCenter : knobCenter - rect.minX
+            alignedTrackCell.userInterfaceLayoutDirection = direction
+            alignedTrackCell.doubleValue = filledWidth / rect.width
+            alignedTrackCell.controlView = controlView
+            defer { alignedTrackCell.controlView = nil }
+            alignedTrackCell.drawBar(inside: rect, flipped: flipped)
+        }
 
         override func drawKnob(_ knobRect: NSRect) {
             if showsNativeKnob { super.drawKnob(knobRect) }
