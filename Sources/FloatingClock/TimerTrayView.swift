@@ -309,9 +309,11 @@ final class TimerTrayView: NSView {
     override func layout() {
         super.layout()
         scrollView.frame = bounds
+        let contentHeight = self.contentHeight
+        let height = max(scrollView.contentView.bounds.height, contentHeight)
+        document.setFrameSize(CGSize(width: document.frame.width, height: height))
         let viewport = scrollView.contentView.bounds
-        let height = max(viewport.height, contentHeight)
-        document.frame = CGRect(x: 0, y: 0, width: viewport.width, height: height)
+        document.setFrameSize(CGSize(width: viewport.width, height: height))
         let overflowing = contentHeight > viewport.height + 0.5
         if overflowing && !wasOverflowing {
             scrollView.contentView.scroll(to: CGPoint(x: 0, y: height - viewport.height))

@@ -575,23 +575,32 @@ enum RuntimeChecks {
         check(store.load().timerDisplayFormat == .hoursMinutes && panel.face.settings.timerDisplayFormat == .hoursMinutes,
               "advanced timer format selection updates the clock and persists")
         timerPanel.showClock()
-        for deletedIndex in 0..<3 {
-            for _ in 0..<3 { timerPanel.addTimerButton.performClick(nil) }
-            timerPanel.face.layoutSubtreeIfNeeded()
-            let removed = timerPanel.timerTray.rows[deletedIndex].id
-            timerPanel.timerTray.rows[deletedIndex].deleteButton.performClick(nil)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            timerPanel.face.layoutSubtreeIfNeeded()
-            let tray = timerPanel.timerTray
-            let attachedRows = tray.scrollView.documentView?.subviews.compactMap { $0 as? TimerRowView } ?? []
-            check(timers.timers.count == 2 && tray.rows.count == 2 && attachedRows.count == 2 &&
-                  Set(attachedRows.map(\.id)) == Set(timers.timers.map(\.id)) && !attachedRows.contains { $0.id == removed },
-                  "deleting row \(deletedIndex + 1) while the last input is focused leaves exactly two attached rows")
-            check(tray.rows.allSatisfy { tray.bounds.contains($0.frame) && $0.frame.height == $0.preferredHeight } &&
-                  !tray.rows[0].frame.intersects(tray.rows[1].frame),
-                  "deleting row \(deletedIndex + 1) keeps the two remaining row frames separate inside the tray")
-            for id in timers.timers.map(\.id) { timers.remove(id) }
+        let deletionTray = timerPanel.timerTray
+        let previousScrollerStyle = deletionTray.scrollView.scrollerStyle
+        deletionTray.scrollView.scrollerStyle = .legacy
+        for count in 2...3 {
+            for deletedIndex in 0..<count {
+                for _ in 0..<count { timerPanel.addTimerButton.performClick(nil) }
+                timerPanel.face.layoutSubtreeIfNeeded()
+                let removedRow = deletionTray.rows[deletedIndex]
+                removedRow.deleteButton.performClick(nil)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                timerPanel.face.layoutSubtreeIfNeeded()
+                let attachedRows = deletionTray.scrollView.documentView?.subviews.compactMap { $0 as? TimerRowView } ?? []
+                let remaining = count - 1
+                check(timers.timers.count == remaining && deletionTray.rows.count == remaining && attachedRows.count == remaining &&
+                      Set(attachedRows.map(\.id)) == Set(timers.timers.map(\.id)) && removedRow.superview == nil,
+                      "deleting row \(deletedIndex + 1) of \(count) while the last input is focused leaves \(remaining) attached rows")
+                let gap = CardGeometry.inset
+                check(deletionTray.rows.allSatisfy { row in
+                    deletionTray.bounds.contains(row.frame) && row.frame.height == row.preferredHeight &&
+                        abs(row.frame.minX - gap) < 0.01 && abs(deletionTray.bounds.maxX - row.frame.maxX - gap) < 0.01
+                } && zip(deletionTray.rows, deletionTray.rows.dropFirst()).allSatisfy { !$0.frame.intersects($1.frame) },
+                      "deleting row \(deletedIndex + 1) of \(count) keeps the remaining rows separate with equal tray insets")
+                for id in timers.timers.map(\.id) { timers.remove(id) }
+            }
         }
+        deletionTray.scrollView.scrollerStyle = previousScrollerStyle
         timerPanel.addTimerButton.performClick(nil)
         let targetRow = timerPanel.timerTray.rows[0]
         targetRow.kindButton.performClick(nil)
@@ -1484,6 +1493,8 @@ enum RuntimeChecks {
         timers.onChange = { [weak panel] in panel?.refreshTimers() }
         panel.showClock()
         defer { panel.hideClock() }
+        let tray = panel.timerTray
+        tray.scrollView.scrollerStyle = .legacy
         for _ in 0..<3 {
             _ = timers.add()
             panel.timerTray.rows.last?.primaryButton.performClick(nil)
@@ -1496,7 +1507,11 @@ enum RuntimeChecks {
             let dragged = panel.clockScreenFrame
             panel.layoutScreenFrameOverride = screen
             panel.face.layoutSubtreeIfNeeded()
-            let tray = panel.timerTray
+            let viewport = tray.scrollView.contentView.bounds
+            let gap = CardGeometry.inset
+            check(viewport.width < tray.bounds.width && tray.rows.allSatisfy { row in
+                abs(row.frame.minX - gap) < 0.01 && abs(viewport.maxX - row.frame.maxX - gap) < 0.01
+            }, "small screen \(above ? "above" : "below") fits overflowing timer rows beside the visible legacy scroller")
             var controlsReachable = true
             for row in tray.rows {
                 row.scrollToVisible(row.bounds)
