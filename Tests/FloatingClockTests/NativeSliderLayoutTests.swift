@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import XCTest
 import ClockCore
 @testable import FloatingClock
@@ -23,16 +24,18 @@ final class NativeSliderLayoutTests: XCTestCase {
         }
     }
 
-    func testGlassFeedbackRemovesWhiteFillAtDisplayed67PercentForEitherPreset() {
+    func testGlassFeedbackEasesContinuouslyFromZeroToFullGlassAt76Percent() {
         for feedback in [SliderGlassFeedback.subtle, .strong] {
-            XCTAssertEqual(feedback.whiteFill(at: 60), feedback.pressedFill)
-            let middle = feedback.whiteFill(at: 63)
-            let nearlyClear = feedback.whiteFill(at: 66)
-            XCTAssertLessThan(middle, feedback.pressedFill)
-            XCTAssertLessThan(nearlyClear, middle)
-            XCTAssertGreaterThan(nearlyClear, 0)
-            XCTAssertEqual(feedback.whiteFill(at: 66.49), nearlyClear)
-            for value in [66.5, 67, 90, 100] {
+            let samples = (0...76).map { feedback.whiteFill(at: Double($0)) }
+            XCTAssertEqual(samples[0], feedback.pressedFill)
+            XCTAssertEqual(samples[38], feedback.pressedFill / 2, accuracy: 0.00001)
+            for (before, after) in zip(samples, samples.dropFirst()) {
+                XCTAssertGreaterThan(before, after)
+                XCTAssertLessThan(before - after, feedback.pressedFill * 0.02)
+            }
+            XCTAssertLessThan(feedback.whiteFill(at: 75.5), samples[75])
+            XCTAssertGreaterThan(feedback.whiteFill(at: 75.5), 0)
+            for value in [76.0, 90, 100] {
                 XCTAssertEqual(feedback.whiteFill(at: value), 0)
             }
         }
@@ -64,14 +67,21 @@ final class NativeSliderLayoutTests: XCTestCase {
         controller.onSettingsChanged = { settings in
             if !checkedFullGlass {
                 checkedFullGlass = true
-                for (value, isClear) in [(66.0, false), (67.0, true), (90.0, true), (66.0, false)] {
+                let feedback = SliderGlassFeedback.preview
+                for value in [20.0, 40.0, 60.0, 67.0, 75.0, 76.0, 90.0, 67.0, 40.0] {
                     controller.transparencyRow.update(value)
                     XCTAssertFalse(glass.isHidden, "Value \(value)")
-                    if isClear {
-                        XCTAssertEqual(mask.opacity, 0, "Value \(value)")
+                    let expected = feedback.whiteFill(at: value)
+                    XCTAssertEqual(mask.opacity, Float(expected), accuracy: 0.00001, "Value \(value)")
+                    if expected == 0 {
                         XCTAssertTrue(mask.animationKeys()?.isEmpty ?? true)
-                    } else {
-                        XCTAssertGreaterThan(mask.opacity, 0, "Value \(value)")
+                    } else if value == 60 {
+                        let animations = (mask.animationKeys() ?? []).compactMap { mask.animation(forKey: $0) as? CABasicAnimation }
+                        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                            XCTAssertTrue(animations.isEmpty)
+                        } else {
+                            XCTAssertTrue(animations.contains { $0.keyPath == "opacity" && $0.duration > 0 && $0.duration < 0.12 })
+                        }
                     }
                     XCTAssertEqual(glass.frame.midX, cell.knobRect(flipped: slider.isFlipped).midX, accuracy: 1)
                 }

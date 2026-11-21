@@ -6,8 +6,7 @@ enum SliderGlassFeedback {
     case strong
 
     static let strongPreviewOption = "--strong-slider-glass"
-    private static let fadeStart = 60.0
-    private static let fullGlassThreshold = 67.0
+    private static let fullGlassThreshold = 76.0
 
     static var preview: Self {
         CommandLine.arguments.contains(strongPreviewOption) ? .strong : .subtle
@@ -21,11 +20,9 @@ enum SliderGlassFeedback {
     }
 
     func whiteFill(at value: Double) -> CGFloat {
-        let displayedValue = value.rounded()
-        guard displayedValue < Self.fullGlassThreshold else { return 0 }
-        let progress = max(0, displayedValue - Self.fadeStart) / (Self.fullGlassThreshold - Self.fadeStart)
-        let blend = CGFloat(progress * progress * (3 - 2 * progress))
-        return pressedFill * (1 - blend)
+        let progress = min(1, max(0, value / Self.fullGlassThreshold))
+        let remaining = 1 - progress
+        return pressedFill * CGFloat(remaining * remaining * (1 + 2 * progress))
     }
 }
 
@@ -157,7 +154,7 @@ final class GlassFeedbackSlider: NSSlider {
             needsDisplay = true
         }
         if pressedFillTarget != target {
-            let duration = pressedFillTarget == nil && target > 0 ? 0.12 : 0
+            let duration = target == 0 ? 0 : pressedFillTarget == nil ? 0.12 : 0.04
             setWhiteFill(to: target, duration: duration)
         }
         pressedFillTarget = target
