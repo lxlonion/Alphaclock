@@ -1190,9 +1190,9 @@ enum RuntimeChecks {
             check(notice != nil && sameColor(notice?.textColor, palette.warning),
                   "\(appearance.rawValue) notification warning uses warm amber")
             timers.tick(at: start.addingTimeInterval(2))
-            check(sameColor(row.timeField.textColor, palette.warning) && sameColor(row.signButton.contentTintColor, palette.warning) &&
-                  sameColor(row.statusLabel.textColor, palette.warning) && !sameColor(row.timeField.textColor, palette.accent),
-                  "\(appearance.rawValue) overtime uses warm amber rather than the ordinary accent")
+            check(sameColor(row.timeField.textColor, palette.timerOvertime) && sameColor(row.signButton.contentTintColor, palette.timerOvertime) &&
+                  sameColor(row.statusLabel.textColor, palette.timerOvertime) && !sameColor(row.timeField.textColor, palette.accent),
+                  "\(appearance.rawValue) overtime uses its own readout color rather than the ordinary accent")
             timers.remove(id)
             if appearance == .light {
                 id = timers.add()!

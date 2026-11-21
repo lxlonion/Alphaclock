@@ -27,8 +27,8 @@ final class TimerRowView: NSView {
     private var isIdle = true
     private var isChangingKind = false
     private var selectedAppearance: ClockAppearance = .light
-    private var accentSign = true
-    private var accentReadout = false
+    private var countsDown = true
+    private var isOvertime = false
     private var hasError = false
 
     init(timer: ClockTimer) {
@@ -118,12 +118,11 @@ final class TimerRowView: NSView {
                  instant: TimerInstant? = TimerInstant.current()) {
         let editing = timer.state == .idle
         let inputKind = timer.inputKind
-        let countsDown = timer.countsDown
         isIdle = editing
         currentInputKind = inputKind
         selectedAppearance = settings.appearance
-        accentSign = countsDown || timer.isOvertime
-        accentReadout = timer.isOvertime
+        countsDown = timer.countsDown
+        isOvertime = timer.isOvertime
         hasError = error != nil
         let editingDuration = editing && inputKind == .duration
         let editingTarget = editing && inputKind == .targetTime
@@ -185,6 +184,7 @@ final class TimerRowView: NSView {
     private func applyAppearance() {
         let palette = ClockPalette(selectedAppearance, effectiveAppearance: effectiveAppearance)
         let ink = palette.ink
+        let readoutColor = isOvertime ? palette.timerOvertime : ink
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer?.backgroundColor = palette.timerRowBackground.cgColor
@@ -192,13 +192,13 @@ final class TimerRowView: NSView {
         CATransaction.commit()
         durationInput.apply(palette: palette)
         targetInput.apply(palette: palette)
-        signButton.contentTintColor = accentReadout ? palette.warning : (accentSign ? palette.accent : ink)
-        timeField.textColor = accentReadout ? palette.warning : ink
+        signButton.contentTintColor = countsDown ? palette.accent : readoutColor
+        timeField.textColor = readoutColor
         primaryButton.contentTintColor = palette.accent
         kindButton.contentTintColor = ink.withAlphaComponent(0.65)
         resetButton.contentTintColor = ink.withAlphaComponent(0.65)
         deleteButton.contentTintColor = ink.withAlphaComponent(0.5)
-        statusLabel.textColor = hasError ? palette.error : (accentReadout ? palette.warning : ink.withAlphaComponent(0.55))
+        statusLabel.textColor = hasError ? palette.error : (isOvertime ? readoutColor : ink.withAlphaComponent(0.55))
         needsDisplay = true
     }
 

@@ -205,4 +205,44 @@ final class TimerRefreshTests: XCTestCase {
         XCTAssertEqual(row.statusLabel.stringValue, "超时已停止 · 可继续")
         XCTAssertFalse(row.resetButton.isHidden)
     }
+
+    func testOvertimeRowFollowsSystemAppearanceWhileRunningAndPaused() throws {
+        let session = try RefreshSession()
+        let panel = session.panel
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let lightPalette = ClockPalette(.system, effectiveAppearance: light)
+        let darkPalette = ClockPalette(.system, effectiveAppearance: dark)
+        let lightOvertime = NSColor(srgbRed: 1, green: 114.0 / 255, blue: 4.0 / 255, alpha: 1)
+        var settings = ClockSettings()
+        settings.appearance = .system
+        panel.appearance = light
+        panel.apply(settings)
+
+        let row = try session.addRow(input: "2秒")
+        session.coordinator.primaryAction(row.id)
+        XCTAssertEqual(row.timeField.textColor, lightPalette.ink)
+        XCTAssertEqual(row.signButton.contentTintColor, lightPalette.accent)
+
+        func assertOvertimeColor(_ color: NSColor, line: UInt = #line) {
+            XCTAssertEqual(row.timeField.textColor, color, line: line)
+            XCTAssertEqual(row.signButton.contentTintColor, color, line: line)
+            XCTAssertEqual(row.statusLabel.textColor, color, line: line)
+        }
+
+        session.clock.advance(by: 7)
+        session.coordinator.tick()
+        assertOvertimeColor(lightOvertime)
+        panel.appearance = dark
+        assertOvertimeColor(darkPalette.warning)
+
+        session.coordinator.primaryAction(row.id)
+        assertOvertimeColor(darkPalette.warning)
+        panel.appearance = light
+        assertOvertimeColor(lightOvertime)
+
+        session.coordinator.reset(row.id)
+        XCTAssertEqual(row.timeField.textColor, lightPalette.ink)
+        XCTAssertEqual(row.signButton.contentTintColor, lightPalette.accent)
+    }
 }

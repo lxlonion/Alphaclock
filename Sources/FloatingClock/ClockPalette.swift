@@ -18,6 +18,7 @@ struct ClockPalette {
     var accent: NSColor { dark ? color(1, 0.53, 0.35) : color(0.79, 0.31, 0.18) }
     var onAccent: NSColor { dark ? color(0.12, 0.12, 0.12) : color(1, 1, 1) }
     var warning: NSColor { dark ? color(1, 0.73, 0.34) : color(0.61, 0.36, 0.08) }
+    var timerOvertime: NSColor { dark ? warning : color(1, 114.0 / 255, 4.0 / 255) }
     var error: NSColor { .systemRed }
     var inputBackground: NSColor { NSColor.white.withAlphaComponent(dark ? 0.055 : 0.7) }
     var timerRowBackground: NSColor { ink.withAlphaComponent(dark ? 0.085 : 0.035) }
