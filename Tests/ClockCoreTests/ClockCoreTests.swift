@@ -165,11 +165,11 @@ final class ClockCoreTests: XCTestCase {
         }
     }
 
-    func testRemovedThirdStyleMigratesToSharedMinuteLayer() throws {
+    func testRemovedThirdStyleUsesDefaultsAndPreservesOtherPreferences() throws {
         let data = Data(#"{"style":"style3","transparency":63,"faceSize":284,"appearance":"dark","isLocked":true,"showsSeconds":false,"showsDate":false,"origin":{"x":-1000,"y":80}}"#.utf8)
         let settings = try JSONDecoder().decode(ClockSettings.self, from: data)
         XCTAssertEqual(settings.style, .minimal)
-        XCTAssertTrue(settings.showsMinuteNumerals)
+        XCTAssertFalse(settings.showsMinuteNumerals)
         XCTAssertEqual(settings.minuteNumeralOpacity, 40)
         XCTAssertEqual(settings.minuteNumeralSize, 100)
         XCTAssertEqual(settings.transparency, 63)

@@ -64,10 +64,12 @@ final class SettingsRecoveryTests: XCTestCase {
         XCTAssertFalse(malformed.usesCustomTransparency)
     }
 
-    func testLegacyStyleMigrationSurvivesStartupSave() {
-        startupRoundTrip(#"{"style":"style3","transparency":63,"appearance":"dark","isLocked":true,"showsSeconds":false,"origin":{"x":-1000,"y":80}}"#) { settings in
+    func testRemovedThirdStylePreservesExplicitMinutePreferencesAtStartup() {
+        startupRoundTrip(#"{"style":"style3","showsMinuteNumerals":true,"minuteNumeralOpacity":67,"minuteNumeralSize":65,"transparency":63,"appearance":"dark","isLocked":true,"showsSeconds":false,"origin":{"x":-1000,"y":80}}"#) { settings in
             XCTAssertEqual(settings.style, .minimal)
             XCTAssertTrue(settings.showsMinuteNumerals)
+            XCTAssertEqual(settings.minuteNumeralOpacity, 67)
+            XCTAssertEqual(settings.minuteNumeralSize, 65)
             XCTAssertEqual(settings.transparency, 63)
             XCTAssertEqual(settings.appearance, .dark)
             XCTAssertTrue(settings.isLocked)

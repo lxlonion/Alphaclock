@@ -71,9 +71,8 @@ public struct ClockSettings: Codable, Equatable {
         }
         faceSize = (try? values.decode(Double.self, forKey: .faceSize)) ?? faceSize
         appearance = (try? values.decode(ClockAppearance.self, forKey: .appearance)) ?? appearance
-        let savedStyle = try? values.decode(String.self, forKey: .style)
-        style = savedStyle.flatMap(ClockStyle.init(rawValue:)) ?? .minimal
-        showsMinuteNumerals = (try? values.decode(Bool.self, forKey: .showsMinuteNumerals)) ?? (savedStyle == "style3")
+        style = (try? values.decode(ClockStyle.self, forKey: .style)) ?? style
+        showsMinuteNumerals = (try? values.decode(Bool.self, forKey: .showsMinuteNumerals)) ?? showsMinuteNumerals
         minuteNumeralOpacity = (try? values.decode(Double.self, forKey: .minuteNumeralOpacity)) ?? minuteNumeralOpacity
         minuteNumeralSize = (try? values.decode(Double.self, forKey: .minuteNumeralSize)) ?? minuteNumeralSize
         isLocked = (try? values.decode(Bool.self, forKey: .isLocked)) ?? isLocked
