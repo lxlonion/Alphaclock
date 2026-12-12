@@ -321,4 +321,103 @@ final class TimerDraftInputTests: XCTestCase {
         XCTAssertEqual(session.timer.state, .running)
         XCTAssertEqual(session.timer.deadline, now.addingTimeInterval(300))
     }
+
+    func testFullWidthDigitsAndMixedPastesDoNotReplaceTheDraft() throws {
+        for kind in [ClockTimerInput.duration, .targetTime] {
+            let session = try DraftSession(input: kind == .duration ? "5" : "12:34", kind: kind, now: now)
+            let input = kind == .duration ? session.row.durationInput : session.row.targetInput
+            let original = session.timer
+            for field in [input.hours, input.minutes] {
+                for paste in ["１２", "1２", "9a", " 5", "5 ", "12:34"] {
+                    let editor = try session.focus(field)
+                    let before = editor.string
+                    editor.insertText(paste, replacementRange: editor.selectedRange())
+                    XCTAssertEqual(editor.string, before, paste)
+                    XCTAssertTrue(field.field.currentEditor() === editor)
+                    session.leaveEditing()
+                    XCTAssertEqual(session.savedTimer, original, paste)
+                }
+            }
+            XCTAssertTrue(session.notifications.scheduled.isEmpty)
+        }
+    }
+
+    func testInvalidFourDigitTimesDoNotAdvanceOrReplaceTheTarget() throws {
+        let session = try DraftSession(input: "12:34", kind: .targetTime, now: now)
+        let input = session.row.targetInput
+        for paste in ["2400", "2360", "0060", "9999"] {
+            let editor = try session.focus(input.hours)
+            editor.insertText(paste, replacementRange: editor.selectedRange())
+            XCTAssertTrue(input.hours.field.currentEditor() === editor)
+            XCTAssertEqual(editor.string, "12", paste)
+            XCTAssertEqual(input.minutes.value, 34)
+            XCTAssertEqual(session.savedTimer?.input, "12:34")
+            XCTAssertTrue(session.notifications.scheduled.isEmpty)
+        }
+        let editor = try session.focus(input.hours)
+        editor.insertText("2359", replacementRange: editor.selectedRange())
+        XCTAssertNotNil(input.minutes.field.currentEditor())
+        XCTAssertEqual(session.savedTimer?.input, "23:59")
+    }
+
+    func testClearingDurationThenEnteringAReplacementOnlyStartsOnReturn() throws {
+        let session = try DraftSession(input: "5", now: now)
+        let editor = try session.focus(session.row.durationInput.minutes)
+        editor.deleteBackward(nil)
+        XCTAssertEqual(editor.string, "")
+        XCTAssertEqual(session.savedTimer?.input, "5")
+        XCTAssertEqual(session.timer.state, .idle)
+        XCTAssertTrue(session.notifications.scheduled.isEmpty)
+        editor.insertText("7", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(session.timer.state, .running)
+        XCTAssertEqual(session.notifications.scheduled.map(\.deadline), [now.addingTimeInterval(420)])
+    }
+
+    func testTabMovesFromHoursToMinutesAndReturnStartsTheTimer() throws {
+        let session = try DraftSession(input: "5", now: now)
+        let row = session.row
+        let editor = try session.enter("1", in: row.durationInput.hours)
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        let minutes = try XCTUnwrap(row.durationInput.minutes.field.currentEditor() as? NSTextView)
+        XCTAssertTrue(session.window.firstResponder === minutes)
+        XCTAssertEqual(minutes.selectedRange(), NSRange(location: 0, length: 1))
+        minutes.insertText("25", replacementRange: minutes.selectedRange())
+        minutes.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(session.timer.duration, 5100)
+        XCTAssertEqual(session.notifications.scheduled.count, 1)
+    }
+
+    func testAccessibleLabelsFollowInputKindAndTimerState() throws {
+        let session = try DraftSession(input: "5", now: now)
+        let row = session.row
+        for input in [row.durationInput, row.targetInput] {
+            XCTAssertEqual(input.hours.field.accessibilityLabel(), "小时")
+            XCTAssertEqual(input.minutes.field.accessibilityLabel(), "分钟")
+            XCTAssertEqual(input.hours.stepper.accessibilityLabel(), "调整小时")
+            XCTAssertEqual(input.minutes.stepper.accessibilityLabel(), "调整分钟")
+        }
+        XCTAssertEqual(row.deleteButton.accessibilityLabel(), "删除计时")
+        XCTAssertEqual(row.primaryButton.accessibilityLabel(), "开始计时")
+        XCTAssertTrue(try XCTUnwrap(row.kindButton.accessibilityLabel()).hasPrefix("时长"))
+        row.kindButton.performClick(nil)
+        XCTAssertTrue(try XCTUnwrap(row.kindButton.accessibilityLabel()).hasPrefix("到点时间"))
+        row.primaryButton.performClick(nil)
+        XCTAssertEqual(row.primaryButton.accessibilityLabel(), "停止并保留当前时间")
+        row.primaryButton.performClick(nil)
+        XCTAssertEqual(row.primaryButton.accessibilityLabel(), "继续计时")
+        XCTAssertFalse(row.resetButton.isHidden)
+        XCTAssertEqual(row.resetButton.accessibilityLabel(), "重设计时")
+    }
+
+    func testClearingTheOnlyDurationFieldCannotStartThePreviousCountdown() throws {
+        let session = try DraftSession(input: "5", now: now)
+        let editor = try session.focus(session.row.durationInput.minutes)
+        editor.deleteBackward(nil)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(session.timer.state, .idle)
+        XCTAssertEqual(session.savedTimer?.state, .idle)
+        XCTAssertTrue(session.notifications.scheduled.isEmpty)
+        XCTAssertFalse(session.row.statusLabel.isHidden)
+    }
 }
