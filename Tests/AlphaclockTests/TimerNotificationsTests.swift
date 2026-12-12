@@ -557,6 +557,43 @@ final class TimerNotificationsTests: XCTestCase {
         }
     }
 
+    func testDeleteRemovesRandomIDDeliveredBetweenRecoverySnapshots() throws {
+        for due in [false, true] {
+            let suite = "FloatingClock.delivered-transition.\(UUID())"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = ClockTimerStore(defaults: defaults)
+            let timer = try running()
+            let other = try running()
+            let occurrence = try XCTUnwrap(timer.notificationOccurrenceID)
+            let delivered = intervalRequest(timer)
+            let duplicate = intervalRequest(timer)
+            let unrelated = intervalRequest(other)
+            let center = FakeNotificationCenter()
+            center.delayDelivered = true
+            center.requests = [delivered.identifier: delivered, duplicate.identifier: duplicate, unrelated.identifier: unrelated]
+            let now = try XCTUnwrap(timer.deadline).addingTimeInterval(due ? 1 : -1)
+            store.save([timer, other])
+            let scheduler = TimerNotifications(center: center, now: { now })
+            let coordinator = TimerCoordinator(store: store, notifications: scheduler, now: { now })
+            coordinator.restore()
+            center.finishPending()
+            flush()
+            let finishDelivery = try XCTUnwrap(center.deliveredCallback)
+            center.requests[delivered.identifier] = nil
+            center.deliveredIDs = [delivered.identifier]
+            finishDelivery([delivered])
+            flush()
+            XCTAssertEqual(center.deliveredIDs, [delivered.identifier])
+            XCTAssertEqual(Array(center.requests.keys), [unrelated.identifier])
+            XCTAssertEqual(store.loadNotificationRequestIndex()[timer.id.uuidString]?[occurrence.uuidString], [delivered.identifier])
+            coordinator.remove(timer.id)
+            XCTAssertTrue(center.deliveredIDs.isEmpty)
+            XCTAssertNil(store.loadNotificationRequestIndex()[timer.id.uuidString])
+            XCTAssertEqual(Array(center.requests.keys), [unrelated.identifier])
+        }
+    }
+
     func testDeliveredOccurrenceSuppressesPendingDuplicateWithoutAffectingAnotherTimer() throws {
         for due in [false, true] {
             let center = FakeNotificationCenter()
@@ -579,6 +616,9 @@ final class TimerNotificationsTests: XCTestCase {
             XCTAssertEqual(Array(center.requests.keys), [unrelated.identifier], "due=\(due)")
             XCTAssertEqual(center.deliveredIDs, [delivered.identifier])
             XCTAssertNil(center.added)
+            scheduler.cancel(timer.id)
+            XCTAssertTrue(center.deliveredIDs.isEmpty)
+            XCTAssertEqual(Array(center.requests.keys), [unrelated.identifier])
         }
     }
 

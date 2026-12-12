@@ -179,12 +179,12 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
 
     private func persistIndex() { indexStore?.saveNotificationRequestIndex(requestIndex) }
 
-    private func remember(_ identifiers: [String], timer: ClockTimer) {
-        guard indexStore != nil, let occurrence = timer.notificationOccurrenceID else { return }
-        let stableID = TimerNotificationRequest.identifier(timer.id, generation: occurrence)
-        let extra = identifiers.filter { TimerNotificationRequest.timerID($0) == timer.id && $0 != stableID }
+    private func remember(_ identifiers: [String], timerID id: UUID) {
+        guard let occurrence = occurrenceIDs[id] else { return }
+        let stableID = TimerNotificationRequest.identifier(id, generation: occurrence)
+        let extra = identifiers.filter { TimerNotificationRequest.timerID($0) == id && $0 != stableID }
         guard !extra.isEmpty else { return }
-        let timerKey = timer.id.uuidString, occurrenceKey = occurrence.uuidString
+        let timerKey = id.uuidString, occurrenceKey = occurrence.uuidString
         let previous = Set(requestIndex[timerKey]?[occurrenceKey] ?? [])
         let updated = previous.union(extra)
         guard updated != previous else { return }
@@ -210,6 +210,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
     }
 
     func preserveDueNotification(_ timer: ClockTimer) {
+        occurrenceIDs[timer.id] = timer.notificationOccurrenceID
         dueOccurrences[timer.id] = timer.notificationOccurrenceID
     }
 
@@ -222,8 +223,8 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
                     if let id = TimerNotificationRequest.timerID(request.identifier) { self.known[id, default: []].insert(request.identifier) }
                 }
                 for id in self.recoveryCancellations { self.removeKnown(id) }
-                for (id, schedule) in self.recoverySchedules where !self.recoveryCancellations.contains(id) {
-                    self.remember(Array(self.known[id] ?? []), timer: schedule.timer)
+                for id in self.recoverySchedules.keys where !self.recoveryCancellations.contains(id) {
+                    self.remember(Array(self.known[id] ?? []), timerID: id)
                 }
                 self.center.delivered { [weak self] delivered in
                     DispatchQueue.main.async {
@@ -252,17 +253,22 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
             removeKnown(id)
             center.removeDelivered(delivered.map(\.identifier).filter { TimerNotificationRequest.timerID($0) == id })
         }
-        func wasDelivered(_ id: UUID, _ occurrence: UUID) -> Bool {
-            delivered.contains { TimerNotificationRequest.matchesOccurrence($0, timerID: id, occurrence: occurrence) }
+        var deliveredIDs: [UUID: Set<String>] = [:]
+        for request in delivered {
+            guard let id = TimerNotificationRequest.timerID(request.identifier), !canceled.contains(id),
+                  let occurrence = schedules[id]?.occurrence ?? dueOccurrences[id],
+                  TimerNotificationRequest.matchesOccurrence(request, timerID: id, occurrence: occurrence) else { continue }
+            deliveredIDs[id, default: []].insert(request.identifier)
         }
+        for (id, identifiers) in deliveredIDs { remember(Array(identifiers), timerID: id) }
         for id in Array(known.keys) where schedules[id] == nil {
             let retained = dueOccurrences[id].flatMap { occurrence -> String? in
-                guard !wasDelivered(id, occurrence) else { return nil }
+                guard deliveredIDs[id] == nil else { return nil }
                 return requests.first {
                     TimerNotificationRequest.matchesOccurrence($0, timerID: id, occurrence: occurrence)
                 }?.identifier
             }
-            retainPending(retained, for: id)
+            retainPending(retained, for: id, delivered: deliveredIDs[id] ?? [])
         }
         for (id, schedule) in schedules {
             if canceled.contains(id) {
@@ -270,8 +276,8 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
                 continue
             }
             let candidates = requests.filter { known[id]?.contains($0.identifier) == true }
-            if !candidates.isEmpty && wasDelivered(id, schedule.occurrence) {
-                retainPending(nil, for: id)
+            if !candidates.isEmpty, let delivered = deliveredIDs[id] {
+                retainPending(nil, for: id, delivered: delivered)
             } else if let match = candidates.first(where: {
                 TimerNotificationRequest.canReusePending($0, timer: schedule.timer, deadline: schedule.deadline, occurrence: schedule.occurrence)
             }) {
@@ -292,12 +298,12 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         finishTerminationIfReady()
     }
 
-    private func retainPending(_ identifier: String?, for id: UUID) {
+    private func retainPending(_ identifier: String?, for id: UUID, delivered: Set<String> = []) {
         let retained: Set<String> = identifier.map { [$0] } ?? []
         let stale = (known[id] ?? []).subtracting(retained)
         if !stale.isEmpty {
             center.removePending(Array(stale))
-            forget(stale, timerID: id)
+            forget(stale.subtracting(delivered), timerID: id)
         }
         known[id] = retained.isEmpty ? nil : retained
     }
@@ -379,7 +385,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
             trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, delay), repeats: false)
         }
         let request = UNNotificationRequest(identifier: requestID, content: content, trigger: trigger)
-        remember([requestID], timer: timer)
+        remember([requestID], timerID: timer.id)
         inFlight[timer.id, default: []].insert(requestID)
         center.add(request) { [weak self] error in
             DispatchQueue.main.async {
