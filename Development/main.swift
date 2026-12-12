@@ -2,6 +2,7 @@ import AppKit
 
 private enum DevelopmentCommand: String, CaseIterable {
     case smokeTest = "--smoke-test"
+    case enduranceTest = "--endurance-test"
     case liveDisplayTest = "--live-display-test"
     case renderPreview = "--render-preview"
     case renderTimerPreviews = "--render-timer-previews"
@@ -12,6 +13,7 @@ private enum DevelopmentCommand: String, CaseIterable {
     var outputName: String? {
         switch self {
         case .smokeTest: nil
+        case .enduranceTest: "seconds"
         case .renderPreview: "output-file"
         default: "output-directory"
         }
@@ -55,6 +57,10 @@ private func run(arguments: [String]) -> Never {
         output = ""
     }
 
+    let seconds = Int(output) ?? 0
+    if command == .enduranceTest && (!(2...86_400).contains(seconds) || String(seconds) != output) {
+        usageError("\(option) requires an integer from 2 to 86400.")
+    }
     let application = NSApplication.shared
     application.setActivationPolicy(.accessory)
     switch command {
@@ -62,6 +68,8 @@ private func run(arguments: [String]) -> Never {
         DispatchQueue.main.async { exit(RuntimeChecks.run()) }
         application.run()
         exit(1)
+    case .enduranceTest:
+        EnduranceChecks.run(seconds: seconds)
     case .liveDisplayTest:
         LiveDisplayChecks.run(to: output)
     case .renderPreview:
