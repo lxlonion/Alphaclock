@@ -113,12 +113,13 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
     private var occurrenceIDs: [UUID: UUID] = [:]
     private var indexStore: ClockTimerStore?
     private var requestIndex: [String: [String: [String]]] = [:]
-    private var pendingSubmissions: [UUID: UUID] = [:]
-    private var drainTimerIDs: Set<UUID> = []
+    private var pendingUserSubmissions: Set<UUID> = []
     private var canceledInFlight: Set<String> = []
-    private var cancellationDrainRequired = false
+    private let terminationTimeout: TimeInterval
+    private var terminationDeadline: DispatchWorkItem?
     private var terminationWaiters: [() -> Void] = []
-    private var recovering = false
+    private enum RecoveryPhase { case idle, collecting, awaitingSnapshot }
+    private var recoveryPhase = RecoveryPhase.idle
     private var dueOccurrences: [UUID: UUID] = [:]
     private var recoverySchedules: [UUID: Schedule] = [:]
     private var recoveryCancellations: Set<UUID> = []
@@ -131,7 +132,9 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
     }
 
     init(center: TimerNotificationCenter, now: @escaping () -> Date = Date.init,
-         continuousTime: @escaping () -> TimeInterval = TimerNotifications.systemContinuousTime) {
+         continuousTime: @escaping () -> TimeInterval = TimerNotifications.systemContinuousTime,
+         terminationTimeout: TimeInterval = 5) {
+        self.terminationTimeout = terminationTimeout
         self.center = center
         self.now = now
         self.continuousTime = continuousTime
@@ -176,12 +179,12 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
 
     private func persistIndex() { indexStore?.saveNotificationRequestIndex(requestIndex) }
 
-    private func remember(_ identifiers: [String], timer: ClockTimer) {
-        guard indexStore != nil, let occurrence = timer.notificationOccurrenceID else { return }
-        let stableID = TimerNotificationRequest.identifier(timer.id, generation: occurrence)
-        let extra = identifiers.filter { TimerNotificationRequest.timerID($0) == timer.id && $0 != stableID }
+    private func remember(_ identifiers: [String], timerID id: UUID) {
+        guard let occurrence = occurrenceIDs[id] else { return }
+        let stableID = TimerNotificationRequest.identifier(id, generation: occurrence)
+        let extra = identifiers.filter { TimerNotificationRequest.timerID($0) == id && $0 != stableID }
         guard !extra.isEmpty else { return }
-        let timerKey = timer.id.uuidString, occurrenceKey = occurrence.uuidString
+        let timerKey = id.uuidString, occurrenceKey = occurrence.uuidString
         let previous = Set(requestIndex[timerKey]?[occurrenceKey] ?? [])
         let updated = previous.union(extra)
         guard updated != previous else { return }
@@ -201,12 +204,18 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         persistIndex()
     }
 
-    func beginRecovery() { recovering = true }
+    func beginRecovery() {
+        recoveryPhase = .collecting
+        protectedRecoveryRequests.removeAll()
+    }
+
     func preserveDueNotification(_ timer: ClockTimer) {
+        occurrenceIDs[timer.id] = timer.notificationOccurrenceID
         dueOccurrences[timer.id] = timer.notificationOccurrenceID
     }
 
     func endRecovery() {
+        recoveryPhase = .awaitingSnapshot
         center.pending { [weak self] requests in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -214,8 +223,8 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
                     if let id = TimerNotificationRequest.timerID(request.identifier) { self.known[id, default: []].insert(request.identifier) }
                 }
                 for id in self.recoveryCancellations { self.removeKnown(id) }
-                for (id, schedule) in self.recoverySchedules where !self.recoveryCancellations.contains(id) {
-                    self.remember(Array(self.known[id] ?? []), timer: schedule.timer)
+                for id in self.recoverySchedules.keys where !self.recoveryCancellations.contains(id) {
+                    self.remember(Array(self.known[id] ?? []), timerID: id)
                 }
                 self.center.delivered { [weak self] delivered in
                     DispatchQueue.main.async {
@@ -235,7 +244,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
             let missing = Set(occurrences.values.flatMap { $0 }).subtracting(available)
             if !missing.isEmpty { forget(missing, timerID: id) }
         }
-        recovering = false
+        recoveryPhase = .idle
         let schedules = recoverySchedules
         let canceled = recoveryCancellations
         recoverySchedules.removeAll()
@@ -244,20 +253,22 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
             removeKnown(id)
             center.removeDelivered(delivered.map(\.identifier).filter { TimerNotificationRequest.timerID($0) == id })
         }
+        var deliveredIDs: [UUID: Set<String>] = [:]
+        for request in delivered {
+            guard let id = TimerNotificationRequest.timerID(request.identifier), !canceled.contains(id),
+                  let occurrence = schedules[id]?.occurrence ?? dueOccurrences[id],
+                  TimerNotificationRequest.matchesOccurrence(request, timerID: id, occurrence: occurrence) else { continue }
+            deliveredIDs[id, default: []].insert(request.identifier)
+        }
+        for (id, identifiers) in deliveredIDs { remember(Array(identifiers), timerID: id) }
         for id in Array(known.keys) where schedules[id] == nil {
-            let pending = known[id] ?? []
-            let retained: Set<String>
-            if let occurrence = dueOccurrences[id] {
-                retained = Set(requests.filter {
+            let retained = dueOccurrences[id].flatMap { occurrence -> String? in
+                guard deliveredIDs[id] == nil else { return nil }
+                return requests.first {
                     TimerNotificationRequest.matchesOccurrence($0, timerID: id, occurrence: occurrence)
-                }.map(\.identifier))
-            } else {
-                retained = []
+                }?.identifier
             }
-            let stale = pending.subtracting(retained)
-            center.removePending(Array(stale))
-            forget(stale, timerID: id)
-            known[id] = retained.isEmpty ? nil : retained
+            retainPending(retained, for: id, delivered: deliveredIDs[id] ?? [])
         }
         for (id, schedule) in schedules {
             if canceled.contains(id) {
@@ -265,22 +276,36 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
                 continue
             }
             let candidates = requests.filter { known[id]?.contains($0.identifier) == true }
-            protectedRecoveryRequests[id] = Set(candidates.filter {
-                TimerNotificationRequest.matchesOccurrence($0, timerID: id, occurrence: schedule.occurrence)
-            }.map(\.identifier))
-            if let match = candidates.first(where: {
+            if !candidates.isEmpty, let delivered = deliveredIDs[id] {
+                retainPending(nil, for: id, delivered: delivered)
+            } else if let match = candidates.first(where: {
                 TimerNotificationRequest.canReusePending($0, timer: schedule.timer, deadline: schedule.deadline, occurrence: schedule.occurrence)
             }) {
-                let extras = (known[id] ?? []).subtracting([match.identifier])
-                center.removePending(Array(extras))
-                forget(extras, timerID: id)
-                known[id] = [match.identifier]
-                schedule.completion(nil)
+                retainPending(match.identifier, for: id)
             } else {
+                if let fallback = candidates.first(where: {
+                    TimerNotificationRequest.matchesOccurrence($0, timerID: id, occurrence: schedule.occurrence)
+                }) {
+                    retainPending(fallback.identifier, for: id)
+                    protectedRecoveryRequests[id] = [fallback.identifier]
+                }
                 submit(schedule)
+                continue
             }
+            pendingUserSubmissions.remove(id)
+            schedule.completion(nil)
         }
-        finishCancellationDrainIfPossible()
+        finishTerminationIfReady()
+    }
+
+    private func retainPending(_ identifier: String?, for id: UUID, delivered: Set<String> = []) {
+        let retained: Set<String> = identifier.map { [$0] } ?? []
+        let stale = (known[id] ?? []).subtracting(retained)
+        if !stale.isEmpty {
+            center.removePending(Array(stale))
+            forget(stale.subtracting(delivered), timerID: id)
+        }
+        known[id] = retained.isEmpty ? nil : retained
     }
 
     func schedule(_ timer: ClockTimer, completion: @escaping (String?) -> Void) {
@@ -288,8 +313,9 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         track(timer)
         let schedule = Schedule(timer: timer, deadline: deadline, occurrence: occurrence,
                                 completion: completion, remaining: deadline.timeIntervalSince(now()),
-                                scheduledAt: continuousTime(), isRecovery: recovering && !recoveryCancellations.contains(timer.id))
-        if recovering { recoverySchedules[timer.id] = schedule; return }
+                                scheduledAt: continuousTime(), isRecovery: recoveryPhase == .collecting && !recoveryCancellations.contains(timer.id))
+        if !schedule.isRecovery { pendingUserSubmissions.insert(timer.id) }
+        if recoveryPhase != .idle { recoverySchedules[timer.id] = schedule; return }
         submit(schedule)
     }
 
@@ -300,9 +326,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         let stableID = TimerNotificationRequest.identifier(timer.id, generation: schedule.occurrence)
         let requestID = (known[timer.id] ?? []).first(where: { !busy.contains($0) })
             ?? (busy.contains(stableID) ? TimerNotificationRequest.identifier(timer.id, generation: generation) : stableID)
-        if let previous = generations[timer.id] { pendingSubmissions.removeValue(forKey: previous) }
         generations[timer.id] = generation
-        pendingSubmissions[generation] = timer.id
         center.authorize { [weak self] granted, error in
             DispatchQueue.main.async {
                 guard let self, self.generations[timer.id] == generation else { return }
@@ -361,7 +385,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
             trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, delay), repeats: false)
         }
         let request = UNNotificationRequest(identifier: requestID, content: content, trigger: trigger)
-        remember([requestID], timer: timer)
+        remember([requestID], timerID: timer.id)
         inFlight[timer.id, default: []].insert(requestID)
         center.add(request) { [weak self] error in
             DispatchQueue.main.async {
@@ -373,7 +397,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
                         self.center.removePending([requestID])
                         self.center.removeDelivered([requestID])
                     }
-                    self.finishCancellationDrainIfPossible()
+                    self.finishTerminationIfReady()
                     return
                 }
                 if let error { self.complete(schedule, generation: generation, message: "通知安排失败：\(error.localizedDescription)"); return }
@@ -400,17 +424,14 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
     }
 
     private func complete(_ schedule: Schedule, generation: UUID, message: String?) {
-        pendingSubmissions.removeValue(forKey: generation)
+        guard generations[schedule.timer.id] == generation else { return }
+        pendingUserSubmissions.remove(schedule.timer.id)
         schedule.completion(message)
-        finishCancellationDrainIfPossible()
+        finishTerminationIfReady()
     }
 
     func cancel(_ id: UUID) {
-        if recovering || !(inFlight[id] ?? []).isEmpty {
-            cancellationDrainRequired = true
-            drainTimerIDs.insert(id)
-        }
-        if let generation = generations[id] { pendingSubmissions.removeValue(forKey: generation) }
+        pendingUserSubmissions.remove(id)
         canceledInFlight.formUnion(inFlight[id] ?? [])
         if let occurrence = occurrenceIDs.removeValue(forKey: id) {
             let stableID = TimerNotificationRequest.identifier(id, generation: occurrence)
@@ -423,25 +444,36 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
         generations[id] = nil
         protectedRecoveryRequests[id] = nil
         dueOccurrences[id] = nil
-        if recovering {
+        if recoveryPhase != .idle {
             recoveryCancellations.insert(id)
             recoverySchedules[id] = nil
         }
         removeKnown(id)
-        finishCancellationDrainIfPossible()
+        finishTerminationIfReady()
+    }
+
+    private var hasPendingUserChanges: Bool {
+        !pendingUserSubmissions.isEmpty || !recoveryCancellations.isEmpty || !canceledInFlight.isEmpty
     }
 
     func prepareForTermination(_ completion: @escaping () -> Void) -> Bool {
-        guard cancellationDrainRequired else { return false }
+        guard hasPendingUserChanges else { return false }
         terminationWaiters.append(completion)
+        if terminationDeadline == nil {
+            let deadline = DispatchWorkItem { [weak self] in self?.finishTermination() }
+            terminationDeadline = deadline
+            DispatchQueue.main.asyncAfter(deadline: .now() + terminationTimeout, execute: deadline)
+        }
         return true
     }
 
-    private func finishCancellationDrainIfPossible() {
-        guard cancellationDrainRequired, recoveryCancellations.isEmpty,
-              canceledInFlight.isEmpty, !pendingSubmissions.values.contains(where: { drainTimerIDs.contains($0) }) else { return }
-        cancellationDrainRequired = false
-        drainTimerIDs.removeAll()
+    private func finishTerminationIfReady() {
+        if !hasPendingUserChanges { finishTermination() }
+    }
+
+    private func finishTermination() {
+        terminationDeadline?.cancel()
+        terminationDeadline = nil
         let waiters = terminationWaiters
         terminationWaiters.removeAll()
         waiters.forEach { $0() }

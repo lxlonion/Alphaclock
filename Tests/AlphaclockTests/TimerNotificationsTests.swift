@@ -6,11 +6,11 @@ import UserNotifications
 private final class FakeNotificationCenter: TimerNotificationCenter {
     var requests: [String: UNNotificationRequest] = [:]
     var pendingCallback: (([UNNotificationRequest]) -> Void)?
-    var addCallback: ((Error?) -> Void)?
+    var pendingAdds: [String: (UNNotificationRequest, (Error?) -> Void)] = [:]
     var added: UNNotificationRequest?
     var commitsAtAdd = false
     var delayAuthorization = false
-    var authorizationCallback: ((Bool, Error?) -> Void)?
+    var authorizations: [(Bool, Error?) -> Void] = []
     var removed: [String] = []
     var deliveredIDs: [String] = []
     var deliveredRequests: [String: UNNotificationRequest] = [:]
@@ -26,20 +26,22 @@ private final class FakeNotificationCenter: TimerNotificationCenter {
         afterDelivered?()
     }
     func authorize(_ completion: @escaping (Bool, Error?) -> Void) {
-        if delayAuthorization { authorizationCallback = completion } else { completion(true, nil) }
+        if delayAuthorization { authorizations.append(completion) } else { completion(true, nil) }
     }
     func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void) {
         added = request
         if commitsAtAdd { requests[request.identifier] = request }
-        addCallback = completion
+        pendingAdds[request.identifier] = (request, completion)
     }
     func removePending(_ identifiers: [String]) { removed += identifiers; identifiers.forEach { requests[$0] = nil } }
     func removeDelivered(_ identifiers: [String]) { deliveredIDs.removeAll { identifiers.contains($0) } }
     func finishPending() { pendingCallback?(Array(requests.values)); pendingCallback = nil }
-    func finishAdd(_ error: Error? = nil) {
-        if error == nil, let added { requests[added.identifier] = added }
-        addCallback?(error)
-        addCallback = nil
+    func finishAdd(_ error: Error? = nil, id: String? = nil) {
+        guard let id = id ?? added?.identifier, let (request, callback) = pendingAdds.removeValue(forKey: id) else {
+            return XCTFail("Missing notification submission")
+        }
+        if error == nil { requests[id] = request }
+        callback(error)
     }
 }
 
@@ -236,6 +238,210 @@ final class TimerNotificationsTests: XCTestCase {
         XCTAssertTrue(replied)
     }
 
+    func testThreeSimultaneousTimersCompleteIndependentlyOutOfOrderBeforeQuit() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let center = FakeNotificationCenter()
+        center.delayAuthorization = true
+        let scheduler = TimerNotifications(center: center, now: { now }, continuousTime: { 0 })
+        var ids: [String] = []
+        var completions: [Int] = []
+        for index in 0..<3 {
+            var timer = ClockTimer()
+            timer.input = "5"
+            try timer.start(at: now)
+            let occurrence = try XCTUnwrap(timer.notificationOccurrenceID)
+            ids.append("FloatingClock.timer.\(timer.id.uuidString).\(occurrence.uuidString)")
+            scheduler.schedule(timer) { message in
+                XCTAssertNil(message)
+                completions.append(index)
+            }
+        }
+        var replies = 0
+        XCTAssertTrue(scheduler.prepareForTermination { replies += 1 })
+        XCTAssertEqual(center.authorizations.count, 3)
+        for index in [2, 0, 1] {
+            let callback = try XCTUnwrap(center.authorizations.dropFirst(index).first)
+            callback(true, nil)
+            flush()
+            XCTAssertEqual(center.added?.identifier, ids[index])
+            let trigger = try XCTUnwrap(center.added?.trigger as? UNTimeIntervalNotificationTrigger)
+            XCTAssertEqual(trigger.timeInterval, 300)
+            XCTAssertEqual(replies, 0)
+        }
+        XCTAssertEqual(Set(center.pendingAdds.keys), Set(ids))
+        for index in [1, 0, 2] {
+            XCTAssertEqual(replies, 0)
+            center.finishAdd(id: ids[index])
+            flush()
+        }
+        XCTAssertEqual(completions, [1, 0, 2])
+        XCTAssertEqual(replies, 1)
+        XCTAssertEqual(Set(center.requests.keys), Set(ids))
+        XCTAssertFalse(scheduler.prepareForTermination { XCTFail("No work left") })
+    }
+
+    func testThreeCountdownsExpireTogetherOnceAndPersistIndependentOccurrences() throws {
+        let suite = "FloatingClock.shared-deadline.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var elapsed: TimeInterval = 0
+        let now = { start.addingTimeInterval(elapsed) }
+        let center = FakeNotificationCenter()
+        let scheduler = TimerNotifications(center: center, now: now, continuousTime: { elapsed })
+        let store = ClockTimerStore(defaults: defaults)
+        let coordinator = TimerCoordinator(store: store, notifications: scheduler, now: now,
+                                           instant: { TimerInstant(uptime: elapsed, bootID: "test") })
+        for _ in 0..<3 {
+            let id = try XCTUnwrap(coordinator.add())
+            coordinator.editInput(id, text: "10秒")
+            coordinator.primaryAction(id)
+        }
+        flush()
+        let occurrences = coordinator.timers.compactMap(\.notificationOccurrenceID)
+        XCTAssertEqual(Set(occurrences).count, 3)
+        XCTAssertTrue(coordinator.timers.allSatisfy { $0.deadline == start.addingTimeInterval(10) })
+        for id in Array(center.pendingAdds.keys) { center.finishAdd(id: id) }
+        flush()
+        XCTAssertEqual(Set(center.requests.values.compactMap { $0.content.userInfo["FloatingClock.occurrence.v1"] as? String }),
+                       Set(occurrences.map(\.uuidString)))
+        var changes = 0
+        coordinator.onChange = { changes += 1 }
+        elapsed = 9.75
+        coordinator.tick()
+        XCTAssertTrue(coordinator.timers.allSatisfy(\.countsDown))
+        XCTAssertEqual(changes, 0)
+        elapsed = 10
+        coordinator.tick()
+        XCTAssertTrue(coordinator.timers.allSatisfy { $0.isOvertime && $0.seconds(at: now()) == 0 })
+        XCTAssertEqual(store.load(), coordinator.timers)
+        elapsed = 12
+        coordinator.tick()
+        flush()
+        XCTAssertTrue(coordinator.timers.allSatisfy { $0.isOvertime && $0.seconds(at: now()) == 2 })
+        XCTAssertEqual(coordinator.timers.compactMap(\.notificationOccurrenceID), occurrences)
+        XCTAssertEqual(changes, 1)
+        XCTAssertTrue(center.pendingAdds.isEmpty)
+        XCTAssertEqual(center.requests.count, 3)
+    }
+
+    func testQuitWaitsForNewTimerStartedWhileRecoverySnapshotIsPending() throws {
+        let center = FakeNotificationCenter()
+        let scheduler = TimerNotifications(center: center)
+        let suite = "FloatingClock.quit-during-restore.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: scheduler)
+        coordinator.restore()
+        coordinator.primaryAction(try XCTUnwrap(coordinator.add()))
+        var replies = 0
+        XCTAssertTrue(coordinator.prepareForTermination { replies += 1 })
+        XCTAssertNil(center.added)
+        center.finishPending()
+        flush()
+        XCTAssertEqual(replies, 0)
+        XCTAssertTrue(scheduler.prepareForTermination { replies += 1 })
+        center.finishAdd()
+        flush()
+        XCTAssertEqual(replies, 2)
+        XCTAssertEqual(center.requests.count, 1)
+    }
+
+    func testAuthorizationFailureReleasesQuitAndReportsErrorWithoutSubmitting() throws {
+        for granted in [false, true] {
+            let center = FakeNotificationCenter()
+            center.delayAuthorization = true
+            let scheduler = TimerNotifications(center: center)
+            var events: [String] = []
+            scheduler.schedule(try running()) { message in
+                XCTAssertNotNil(message)
+                events.append("failure")
+            }
+            XCTAssertTrue(scheduler.prepareForTermination { events.append("quit") })
+            let callback = try XCTUnwrap(center.authorizations.first)
+            callback(granted, granted ? NSError(domain: "test", code: 1) : nil)
+            flush()
+            XCTAssertEqual(events, ["failure", "quit"])
+            XCTAssertNil(center.added)
+        }
+    }
+
+    func testCanceledAuthorizationDoesNotBlockQuitOrSubmitOnLateGrant() throws {
+        let center = FakeNotificationCenter()
+        center.delayAuthorization = true
+        let scheduler = TimerNotifications(center: center)
+        let timer = try running()
+        scheduler.schedule(timer) { _ in XCTFail("Canceled request") }
+        var replies = 0
+        XCTAssertTrue(scheduler.prepareForTermination { replies += 1 })
+        scheduler.cancel(timer.id)
+        XCTAssertEqual(replies, 1)
+        let callback = try XCTUnwrap(center.authorizations.first)
+        callback(true, nil)
+        flush()
+        XCTAssertNil(center.added)
+        XCTAssertEqual(replies, 1)
+    }
+
+    func testCanceledAddFinishingAfterResumeDoesNotEraseTheReplacementOrReplyEarly() throws {
+        let center = FakeNotificationCenter()
+        let scheduler = TimerNotifications(center: center)
+        var timer = try running()
+        scheduler.schedule(timer) { _ in XCTFail("Canceled request") }
+        flush()
+        let canceled = try XCTUnwrap(center.added?.identifier)
+        scheduler.cancel(timer.id)
+        timer.pause(at: Date())
+        timer.resume(at: Date())
+        scheduler.schedule(timer) { XCTAssertNil($0) }
+        flush()
+        let replacement = try XCTUnwrap(center.added?.identifier)
+        XCTAssertNotEqual(canceled, replacement)
+        var replies = 0
+        XCTAssertTrue(scheduler.prepareForTermination { replies += 1 })
+        center.finishAdd(id: replacement)
+        flush()
+        XCTAssertEqual(replies, 0)
+        center.finishAdd(id: canceled)
+        flush()
+        XCTAssertEqual(replies, 1)
+        XCTAssertEqual(Array(center.requests.keys), [replacement])
+    }
+
+    func testQuitWaitsForAddFailureAndReportsItOnce() throws {
+        let center = FakeNotificationCenter()
+        let scheduler = TimerNotifications(center: center)
+        var errors: [String] = []
+        scheduler.schedule(try running()) { if let error = $0 { errors.append(error) } }
+        flush()
+        var replies = 0
+        XCTAssertTrue(scheduler.prepareForTermination { replies += 1 })
+        XCTAssertEqual(replies, 0)
+        center.finishAdd(NSError(domain: "test", code: 1))
+        flush()
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue(center.requests.isEmpty)
+        XCTAssertEqual(replies, 1)
+    }
+
+    func testQuitTimeoutRepliesOnceEvenIfSubmissionEventuallyCompletes() throws {
+        let center = FakeNotificationCenter()
+        let scheduler = TimerNotifications(center: center, terminationTimeout: 0)
+        scheduler.schedule(try running()) { XCTAssertNil($0) }
+        flush()
+        let finished = expectation(description: "bounded termination wait")
+        var replies = 0
+        XCTAssertTrue(scheduler.prepareForTermination {
+            replies += 1
+            finished.fulfill()
+        })
+        XCTAssertEqual(replies, 0)
+        wait(for: [finished], timeout: 1)
+        center.finishAdd()
+        flush()
+        XCTAssertEqual(replies, 1)
+    }
+
     func testQuitWithoutCancellationDoesNotWaitForRecovery() throws {
         let center = FakeNotificationCenter()
         let scheduler = TimerNotifications(center: center)
@@ -382,7 +588,7 @@ final class TimerNotificationsTests: XCTestCase {
             scheduler.endRecovery()
             center.finishPending()
             flush()
-            XCTAssertNotNil(center.addCallback)
+            XCTAssertEqual(center.pendingAdds.count, 1)
             wall = wall.addingTimeInterval(2)
             continuous += 2
             if oldWasDelivered {
@@ -394,6 +600,112 @@ final class TimerNotificationsTests: XCTestCase {
             flush(); flush()
             XCTAssertEqual(center.requests[old.identifier] != nil, !oldWasDelivered)
         }
+    }
+
+    func testDeleteRemovesRandomIDDeliveredBetweenRecoverySnapshots() throws {
+        for due in [false, true] {
+            let suite = "FloatingClock.delivered-transition.\(UUID())"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = ClockTimerStore(defaults: defaults)
+            let timer = try running()
+            let other = try running()
+            let occurrence = try XCTUnwrap(timer.notificationOccurrenceID)
+            let delivered = intervalRequest(timer)
+            let duplicate = intervalRequest(timer)
+            let unrelated = intervalRequest(other)
+            let center = FakeNotificationCenter()
+            center.delayDelivered = true
+            center.requests = [delivered.identifier: delivered, duplicate.identifier: duplicate, unrelated.identifier: unrelated]
+            let now = try XCTUnwrap(timer.deadline).addingTimeInterval(due ? 1 : -1)
+            store.save([timer, other])
+            let scheduler = TimerNotifications(center: center, now: { now })
+            let coordinator = TimerCoordinator(store: store, notifications: scheduler, now: { now })
+            coordinator.restore()
+            center.finishPending()
+            flush()
+            let finishDelivery = try XCTUnwrap(center.deliveredCallback)
+            center.requests[delivered.identifier] = nil
+            center.deliveredIDs = [delivered.identifier]
+            finishDelivery([delivered])
+            flush()
+            XCTAssertEqual(center.deliveredIDs, [delivered.identifier])
+            XCTAssertEqual(Array(center.requests.keys), [unrelated.identifier])
+            XCTAssertEqual(store.loadNotificationRequestIndex()[timer.id.uuidString]?[occurrence.uuidString], [delivered.identifier])
+            coordinator.remove(timer.id)
+            XCTAssertTrue(center.deliveredIDs.isEmpty)
+            XCTAssertNil(store.loadNotificationRequestIndex()[timer.id.uuidString])
+            XCTAssertEqual(Array(center.requests.keys), [unrelated.identifier])
+        }
+    }
+
+    func testDeliveredOccurrenceSuppressesPendingDuplicateWithoutAffectingAnotherTimer() throws {
+        for due in [false, true] {
+            let center = FakeNotificationCenter()
+            let timer = try running()
+            let other = try running()
+            let pending = intervalRequest(timer)
+            let delivered = intervalRequest(timer)
+            let unrelated = intervalRequest(other)
+            center.requests = [pending.identifier: pending, unrelated.identifier: unrelated]
+            center.deliveredIDs = [delivered.identifier]
+            center.deliveredRequests[delivered.identifier] = delivered
+            let scheduler = TimerNotifications(center: center)
+            scheduler.beginRecovery()
+            if due { scheduler.preserveDueNotification(timer) }
+            else { scheduler.schedule(timer) { XCTAssertNil($0) } }
+            scheduler.schedule(other) { XCTAssertNil($0) }
+            scheduler.endRecovery()
+            center.finishPending()
+            flush()
+            XCTAssertEqual(Array(center.requests.keys), [unrelated.identifier], "due=\(due)")
+            XCTAssertEqual(center.deliveredIDs, [delivered.identifier])
+            XCTAssertNil(center.added)
+            scheduler.cancel(timer.id)
+            XCTAssertTrue(center.deliveredIDs.isEmpty)
+            XCTAssertEqual(Array(center.requests.keys), [unrelated.identifier])
+        }
+    }
+
+    func testDuplicateRequestsForOneOccurrenceRetainExactlyOneUntilCanceled() throws {
+        for due in [false, true] {
+            let center = FakeNotificationCenter()
+            let timer = try running()
+            let first = intervalRequest(timer)
+            let second = intervalRequest(timer)
+            let stale = withoutOccurrence(intervalRequest(timer))
+            center.requests = [first.identifier: first, second.identifier: second, stale.identifier: stale]
+            let scheduler = TimerNotifications(center: center)
+            scheduler.beginRecovery()
+            if due { scheduler.preserveDueNotification(timer) }
+            else { scheduler.schedule(timer) { XCTAssertNil($0) } }
+            scheduler.endRecovery()
+            center.finishPending()
+            flush()
+            XCTAssertNil(center.requests[stale.identifier])
+            XCTAssertEqual(center.requests.count, 1, "due=\(due)")
+            XCTAssertNil(center.added)
+            scheduler.cancel(timer.id)
+            XCTAssertTrue(center.requests.isEmpty)
+        }
+    }
+
+    func testFailedReplacementCannotLeaveTwoPendingCopiesOfOneOccurrence() throws {
+        let center = FakeNotificationCenter()
+        let timer = try running()
+        let first = intervalRequest(timer, body: "old")
+        let second = intervalRequest(timer, body: "old")
+        center.requests = [first.identifier: first, second.identifier: second]
+        let scheduler = TimerNotifications(center: center)
+        scheduler.beginRecovery()
+        scheduler.schedule(timer) { XCTAssertNotNil($0) }
+        scheduler.endRecovery()
+        center.finishPending()
+        flush()
+        let replacing = try XCTUnwrap(center.added)
+        center.finishAdd(NSError(domain: "test", code: 1))
+        flush()
+        XCTAssertEqual(Array(center.requests.keys), [replacing.identifier])
     }
 
     func testDueRequestSurvivesRecoveryUntilExplicitRemoval() throws {
@@ -438,7 +750,7 @@ final class TimerNotificationsTests: XCTestCase {
             scheduler.schedule(timer) { _ in }
             wall = wall.addingTimeInterval(wallJump)
             continuous += 10
-            center.authorizationCallback?(true, nil)
+            center.authorizations.last?(true, nil)
             flush()
             let trigger = try XCTUnwrap(center.added?.trigger as? UNTimeIntervalNotificationTrigger)
             XCTAssertEqual(trigger.timeInterval, 590, accuracy: 1)
@@ -461,7 +773,7 @@ final class TimerNotificationsTests: XCTestCase {
         flush()
         wall = wall.addingTimeInterval(-7200)
         continuous += 5
-        center.authorizationCallback?(true, nil)
+        center.authorizations.last?(true, nil)
         flush()
         let trigger = try XCTUnwrap(center.added?.trigger as? UNTimeIntervalNotificationTrigger)
         XCTAssertEqual(trigger.timeInterval, 585, accuracy: 1)
@@ -475,7 +787,7 @@ final class TimerNotificationsTests: XCTestCase {
         let scheduler = TimerNotifications(center: center, continuousTime: { continuous })
         scheduler.schedule(timer) { _ in }
         continuous += 700
-        center.authorizationCallback?(true, nil)
+        center.authorizations.last?(true, nil)
         flush()
         XCTAssertNotNil(center.added)
         XCTAssertNil(center.added?.trigger)
@@ -591,7 +903,7 @@ final class TimerNotificationsTests: XCTestCase {
             }
             wall = wall.addingTimeInterval(2)
             continuous += 2
-            center.authorizationCallback?(true, nil)
+            center.authorizations.last?(true, nil)
             flush()
             XCTAssertNil(center.added)
             XCTAssertTrue(center.deliveredIDs.contains(old.identifier))
@@ -684,7 +996,7 @@ final class TimerNotificationsTests: XCTestCase {
             center.finishPending()
             flush()
             wall = deadline.addingTimeInterval(1)
-            center.authorizationCallback?(true, nil)
+            center.authorizations.last?(true, nil)
             flush()
             XCTAssertNotNil(center.added)
             XCTAssertNil(center.added?.trigger)
@@ -741,7 +1053,7 @@ final class TimerNotificationsTests: XCTestCase {
                 center.deliveredRequests[current.identifier] = current
                 center.deliveredIDs = [current.identifier]
             }
-            center.authorizationCallback?(true, nil)
+            center.authorizations.last?(true, nil)
             flush()
             XCTAssertEqual(center.added == nil, hasOccurrence)
             XCTAssertNil(center.added?.trigger)
@@ -770,7 +1082,7 @@ final class TimerNotificationsTests: XCTestCase {
         XCTAssertEqual(trigger.dateComponents.timeZone?.secondsFromGMT(), 0)
         XCTAssertEqual(trigger.dateComponents.hour, 6)
         XCTAssertEqual(trigger.dateComponents.minute, 30)
-        XCTAssertEqual(trigger.nextTriggerDate(), timer.deadline)
+        XCTAssertEqual(utc.date(from: trigger.dateComponents), timer.deadline)
     }
 
     func testTargetBodyUsesResumedDeadlineIncludingSecondsAndDate() throws {
