@@ -33,7 +33,7 @@ final class TimerRowView: NSView {
 
     init(timer: ClockTimer) {
         id = timer.id
-        super.init(frame: .zero)
+        super.init(frame: CGRect(x: 0, y: 0, width: ClockLayout.minimumFaceSize - 2 * CardGeometry.inset, height: 48))
         wantsLayer = true
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.5
@@ -308,6 +308,7 @@ final class TimerTrayView: NSView {
 
     override func layout() {
         super.layout()
+        guard bounds.width > 2 * CardGeometry.inset, bounds.height > 0 else { return }
         scrollView.frame = bounds
         let contentHeight = self.contentHeight
         let height = max(scrollView.contentView.bounds.height, contentHeight)

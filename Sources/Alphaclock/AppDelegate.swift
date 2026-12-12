@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let menuController: MenuController
     private var advancedSettingsController: AdvancedSettingsWindowController?
     private var timerCoordinator: TimerCoordinator?
+    private var workspaceNotifications: NotificationCenter?
 
     init(store: SettingsStore = SettingsStore(), includeStatusItem: Bool = true) {
         self.store = store
@@ -34,10 +35,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         prepareClock(timerCoordinator: TimerCoordinator(notifications: TimerNotifications()))
         NotificationCenter.default.addObserver(self, selector: #selector(displayConfigurationChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(restoreFloatingWindow), name: name, object: nil)
-        }
+        observeWorkspace(NSWorkspace.shared.notificationCenter)
         panel.showClock()
+    }
+
+    func observeWorkspace(_ notifications: NotificationCenter) {
+        workspaceNotifications?.removeObserver(self)
+        workspaceNotifications = notifications
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            notifications.addObserver(self, selector: #selector(restoreFloatingWindow), name: name, object: nil)
+        }
     }
 
     func prepareClock(timerCoordinator: TimerCoordinator) {
@@ -104,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         panel.constrainPosition()
         NotificationCenter.default.removeObserver(self)
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        workspaceNotifications?.removeObserver(self)
+        workspaceNotifications = nil
     }
 }

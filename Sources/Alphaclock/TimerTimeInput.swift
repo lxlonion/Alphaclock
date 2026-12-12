@@ -2,8 +2,16 @@ import AppKit
 import ClockCore
 
 private final class TimerNumberFormatter: NumberFormatter, @unchecked Sendable {
+    var acceptsTargetPaste = false
+
+    static func pastedTarget(_ text: String) -> (hour: Int, minute: Int)? {
+        guard text.count == 4 else { return nil }
+        return try? TimerInputParser.targetTime("\(text.prefix(2)):\(text.suffix(2))")
+    }
+
     private func allows(_ text: String) -> Bool {
-        text.count <= 4 && text.allSatisfy { $0.isASCII && $0.isNumber }
+        if acceptsTargetPaste && text.count == 4 { return Self.pastedTarget(text) != nil }
+        return text.count <= 4 && text.allSatisfy { $0.isASCII && $0.isNumber }
     }
 
     override func isPartialStringValid(_ partialString: String,
@@ -174,6 +182,7 @@ final class TimerTimeInput: NSStackView {
             "24 小时制：小时 00–23，分钟 00–59。小时输入两位后自动跳到分钟；连续输入 1930 即为 19 点 30 分。已过的时刻取次日。"
         hours.field.nextKeyView = minutes.field
         if kind == .targetTime {
+            (hours.field.formatter as? TimerNumberFormatter)?.acceptsTargetPaste = true
             hours.onTextChange = { [weak self] in self?.hourTextChanged($0) }
             minutes.onTextChange = { [weak self] text in
                 if let value = Int(text), (0...59).contains(value) { self?.commit(isUserEdit: true) }
@@ -229,9 +238,7 @@ final class TimerTimeInput: NSStackView {
     }
 
     private func hourTextChanged(_ text: String) {
-        if text.count == 4, text.allSatisfy({ $0.isASCII && $0.isNumber }),
-           let hour = Int(text.prefix(2)), let minute = Int(text.suffix(2)),
-           (0...23).contains(hour), (0...59).contains(minute) {
+        if let (_, minute) = TimerNumberFormatter.pastedTarget(text) {
             hours.field.currentEditor()?.string = String(text.prefix(2))
             minutes.update(value: minute)
             commit(isUserEdit: true)

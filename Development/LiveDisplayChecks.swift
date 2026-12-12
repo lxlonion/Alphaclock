@@ -28,8 +28,15 @@ enum LiveDisplayChecks {
         let defaults = UserDefaults(suiteName: suite)!
         var timerField: NSTextField?
         weak var timerEditor: NSText?
+        var editorSelection: NSRange?
+        var editorText: String?
         func check(_ condition: Bool, _ name: String, _ detail: String = "") {
             checks.append(["name": name, "passed": condition, "detail": detail])
+        }
+        func setHoverCorner(_ corner: ClockCorner?) {
+            panel.face.quickAccessCorner = corner
+            panel.displayIfNeeded()
+            CATransaction.flush()
         }
         func capture(_ name: String) {
             guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(panel.windowNumber),
@@ -115,13 +122,13 @@ enum LiveDisplayChecks {
                 capture("02-time")
                 let old = brightness(images["01-dark"], handPoint), new = brightness(images["02-time"], handPoint)
                 check(old > 0.7 && new >= 0 && new < 0.4, "time change redraws live hands before any cache", "old=\(old), new=\(new)")
-                panel.face.quickAccessCorner = .bottomLeft
+                setHoverCorner(.bottomLeft)
             }),
             (0.5, {
                 capture("03-hover")
                 let changed = differences(images["02-time"], images["03-hover"], in: dayRect)
                 check(changed > 10, "bottom hover removes the live date", "changed pixels=\(changed)")
-                panel.face.quickAccessCorner = nil
+                setHoverCorner(nil)
             }),
             (0.5, {
                 capture("04-restored")
@@ -321,10 +328,19 @@ enum LiveDisplayChecks {
                 panel.timerCoordinator = timers
                 timerField = panel.timerTray.rows.first?.durationInput.minutes.field
                 panel.makeKey()
-                panel.makeFirstResponder(timerField)
-                timerEditor = timerField?.currentEditor()
+                panel.face.layoutSubtreeIfNeeded()
+                guard let field = timerField, panel.makeFirstResponder(field),
+                      let editor = field.currentEditor() else {
+                    check(false, "start editing the timer minutes before measuring transparency")
+                    return
+                }
+                timerEditor = editor
+                editorSelection = editor.selectedRange
+                editorText = editor.string
             }),
             (0.5, {
+                check(timerEditor != nil && timerField?.currentEditor() === timerEditor &&
+                      panel.firstResponder === timerEditor, "the timer editor has focus before changing transparency")
                 capture("19-timer-opaque")
                 settings.contentTransparency = 75
                 panel.apply(settings)
@@ -351,7 +367,8 @@ enum LiveDisplayChecks {
                 check(opaque > 0.6 && abs(faded - opaque * 0.25) < 0.03,
                       "manual content transparency fades live timer input pixels as a group",
                       "original contrast=\(opaque), faded contrast=\(faded)")
-                check(timerEditor != nil && field.currentEditor() === timerEditor,
+                check(timerEditor != nil && field.currentEditor() === timerEditor && panel.firstResponder === timerEditor &&
+                      timerEditor?.selectedRange == editorSelection && timerEditor?.string == editorText,
                       "adjusting manual content transparency leaves the active timer editor in place")
             })
         ]
