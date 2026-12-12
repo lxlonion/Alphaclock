@@ -280,6 +280,51 @@ final class TimerNotificationsTests: XCTestCase {
         XCTAssertFalse(scheduler.prepareForTermination { XCTFail("No work left") })
     }
 
+    func testThreeCountdownsExpireTogetherOnceAndPersistIndependentOccurrences() throws {
+        let suite = "FloatingClock.shared-deadline.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var elapsed: TimeInterval = 0
+        let now = { start.addingTimeInterval(elapsed) }
+        let center = FakeNotificationCenter()
+        let scheduler = TimerNotifications(center: center, now: now, continuousTime: { elapsed })
+        let store = ClockTimerStore(defaults: defaults)
+        let coordinator = TimerCoordinator(store: store, notifications: scheduler, now: now,
+                                           instant: { TimerInstant(uptime: elapsed, bootID: "test") })
+        for _ in 0..<3 {
+            let id = try XCTUnwrap(coordinator.add())
+            coordinator.editInput(id, text: "10秒")
+            coordinator.primaryAction(id)
+        }
+        flush()
+        let occurrences = coordinator.timers.compactMap(\.notificationOccurrenceID)
+        XCTAssertEqual(Set(occurrences).count, 3)
+        XCTAssertTrue(coordinator.timers.allSatisfy { $0.deadline == start.addingTimeInterval(10) })
+        for id in Array(center.pendingAdds.keys) { center.finishAdd(id: id) }
+        flush()
+        XCTAssertEqual(Set(center.requests.values.compactMap { $0.content.userInfo["FloatingClock.occurrence.v1"] as? String }),
+                       Set(occurrences.map(\.uuidString)))
+        var changes = 0
+        coordinator.onChange = { changes += 1 }
+        elapsed = 9.75
+        coordinator.tick()
+        XCTAssertTrue(coordinator.timers.allSatisfy(\.countsDown))
+        XCTAssertEqual(changes, 0)
+        elapsed = 10
+        coordinator.tick()
+        XCTAssertTrue(coordinator.timers.allSatisfy { $0.isOvertime && $0.seconds(at: now()) == 0 })
+        XCTAssertEqual(store.load(), coordinator.timers)
+        elapsed = 12
+        coordinator.tick()
+        flush()
+        XCTAssertTrue(coordinator.timers.allSatisfy { $0.isOvertime && $0.seconds(at: now()) == 2 })
+        XCTAssertEqual(coordinator.timers.compactMap(\.notificationOccurrenceID), occurrences)
+        XCTAssertEqual(changes, 1)
+        XCTAssertTrue(center.pendingAdds.isEmpty)
+        XCTAssertEqual(center.requests.count, 3)
+    }
+
     func testQuitWaitsForNewTimerStartedWhileRecoverySnapshotIsPending() throws {
         let center = FakeNotificationCenter()
         let scheduler = TimerNotifications(center: center)
