@@ -131,6 +131,7 @@ public struct ClockTimer: Codable, Equatable, Identifiable {
     public init(id: UUID = UUID()) { self.id = id }
 
     public var isValid: Bool {
+        (mode == .countdown || inputKind == .duration) &&
         duration.isFinite && accumulated.isFinite && duration >= 0 &&
         (accumulated >= 0 || (inputKind == .targetTime && mode == .countdown &&
                               (state == .running || state == .paused))) &&
@@ -239,12 +240,14 @@ public final class ClockTimerStore {
     private let defaults: UserDefaults
     private let key = "FloatingClock.timers.v1"
     private let recoveryKey = "FloatingClock.timers.v1.recovered"
+    private let lastGoodKey = "FloatingClock.timers.v1.recovered.lastGood"
     private var usesRecoverySnapshot: Bool?
     private var damagedSnapshot: Any?
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     public func load() -> [ClockTimer] {
-        let snapshot = defaults.object(forKey: recoveryKey)
+        let lastGood = defaults.object(forKey: lastGoodKey)
+        let snapshot = defaults.object(forKey: recoveryKey) ?? lastGood
         guard let archive = snapshot ?? defaults.object(forKey: key) else {
             usesRecoverySnapshot = false
             damagedSnapshot = nil
@@ -258,6 +261,12 @@ public final class ClockTimerStore {
         usesRecoverySnapshot = snapshot != nil || damaged
         // Preserve a damaged recovery snapshot too, before a subsequent save replaces it.
         damagedSnapshot = snapshot != nil && damaged ? archive : nil
+        if damagedSnapshot != nil, uniqueTimers.isEmpty,
+           let fallback = (lastGood ?? defaults.object(forKey: key)) as? Data,
+           let timers = try? JSONDecoder().decode([ClockTimer].self, from: fallback),
+           timers.count <= 3, timers.allSatisfy(\.isValid), Set(timers.map(\.id)).count == timers.count {
+            return timers
+        }
         return Array(uniqueTimers.prefix(3))
     }
 
@@ -280,6 +289,7 @@ public final class ClockTimerStore {
                 self.damagedSnapshot = nil
             }
             defaults.set(data, forKey: recoveryKey)
+            defaults.set(data, forKey: lastGoodKey)
         } else {
             defaults.set(data, forKey: key)
         }

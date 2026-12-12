@@ -5,18 +5,174 @@ import ClockCore
 private final class RecoveryNotifications: TimerNotificationScheduling {
     var scheduled: [UUID] = []
     var scheduledTimers: [ClockTimer] = []
+    var canceled: [UUID] = []
     func schedule(_ timer: ClockTimer, completion: @escaping (String?) -> Void) {
         scheduled.append(timer.id)
         scheduledTimers.append(timer)
         completion(nil)
     }
-    func cancel(_ id: UUID) {}
+    func cancel(_ id: UUID) { canceled.append(id) }
 }
 
 final class TimerRecoveryTests: XCTestCase {
     private let key = "FloatingClock.timers.v1"
     private let recoveryKey = "FloatingClock.timers.v1.recovered"
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func isolatedDefaults() throws -> UserDefaults {
+        let suite = "FloatingClock.recovery.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    func testUnreadableSnapshotFallsBackToHealthyArchiveAndBacksUpOnlyOnce() throws {
+        let defaults = try isolatedDefaults()
+        var timer = ClockTimer()
+        try timer.start(at: now)
+        let original = try JSONEncoder().encode([timer])
+        defaults.set(original, forKey: key)
+        let truncated = Data("[{".utf8)
+        defaults.set(truncated, forKey: recoveryKey)
+
+        let scheduler = RecoveryNotifications()
+        let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: scheduler)
+        coordinator.restore(at: now.addingTimeInterval(15))
+        XCTAssertEqual(coordinator.timers, [timer])
+        XCTAssertEqual(scheduler.scheduledTimers, [timer])
+        XCTAssertEqual(ClockTimerStore(defaults: defaults).load(), [timer])
+        coordinator.remove(timer.id)
+        XCTAssertEqual(ClockTimerStore(defaults: defaults).load(), [])
+        XCTAssertEqual(defaults.data(forKey: key), original)
+        let backups = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix(recoveryKey + ".backup.") }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(backups.values.first as? Data, truncated)
+    }
+
+    func testSecondSnapshotFailureKeepsRecentChangesAndDeletions() throws {
+        let defaults = try isolatedDefaults()
+        let deleted = ClockTimer()
+        let retained = ClockTimer()
+        let original = try JSONEncoder().encode([deleted, retained])
+        defaults.set(original, forKey: key)
+        defaults.set("invalid", forKey: recoveryKey)
+        let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: RecoveryNotifications())
+        coordinator.restore(at: now)
+        coordinator.remove(deleted.id)
+        coordinator.editInput(retained.id, text: "45")
+        defaults.set(Data("[".utf8), forKey: recoveryKey)
+
+        let restarted = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: RecoveryNotifications())
+        restarted.restore(at: now)
+        XCTAssertEqual(restarted.timers.map(\.id), [retained.id])
+        XCTAssertEqual(restarted.timers.first?.input, "45")
+        restarted.remove(retained.id)
+        defaults.removeObject(forKey: recoveryKey)
+        XCTAssertTrue(ClockTimerStore(defaults: defaults).load().isEmpty)
+        XCTAssertEqual(defaults.data(forKey: key), original)
+    }
+
+    func testSnapshotWithOnlyInvalidRecordsRecoversHealthyOriginal() throws {
+        let defaults = try isolatedDefaults()
+        let timer = ClockTimer()
+        defaults.set(try JSONEncoder().encode([timer]), forKey: key)
+        defaults.set(Data("[null, {}]".utf8), forKey: recoveryKey)
+        XCTAssertEqual(ClockTimerStore(defaults: defaults).load(), [timer])
+    }
+
+    func testEmptyOrPartiallyValidSnapshotDoesNotRestoreDeletedTimers() throws {
+        let defaults = try isolatedDefaults()
+        var deleted = ClockTimer()
+        try deleted.start(at: now)
+        let retained = ClockTimer()
+        defaults.set(try JSONEncoder().encode([deleted, retained]), forKey: key)
+        let record = try JSONSerialization.jsonObject(with: JSONEncoder().encode(retained))
+        let partial = try JSONSerialization.data(withJSONObject: [record, NSNull()])
+        for (snapshot, expected) in [(partial, [retained]), (Data("[]".utf8), [])] {
+            defaults.set(snapshot, forKey: recoveryKey)
+            let scheduler = RecoveryNotifications()
+            let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: scheduler)
+            coordinator.restore(at: now)
+            XCTAssertEqual(coordinator.timers, expected)
+            XCTAssertTrue(scheduler.scheduled.isEmpty)
+            XCTAssertEqual(ClockTimerStore(defaults: defaults).load(), expected)
+        }
+    }
+
+    func testUnreadableSnapshotDoesNotReviveTimersFromDamagedOriginal() throws {
+        let defaults = try isolatedDefaults()
+        let timer = ClockTimer()
+        let original = try JSONEncoder().encode([timer, timer])
+        defaults.set(original, forKey: key)
+        defaults.set("unreadable", forKey: recoveryKey)
+        XCTAssertTrue(ClockTimerStore(defaults: defaults).load().isEmpty)
+        XCTAssertEqual(defaults.data(forKey: key), original)
+    }
+
+    func testElapsedTargetIsRejectedWithoutLosingOtherRecords() throws {
+        let defaults = try isolatedDefaults()
+        var invalid = ClockTimer()
+        invalid.toggleMode()
+        try invalid.start(at: now)
+        invalid.inputKind = .targetTime
+        XCTAssertFalse(invalid.isValid)
+        let valid = ClockTimer()
+        let original = try JSONEncoder().encode([invalid, valid])
+        defaults.set(original, forKey: key)
+        let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: RecoveryNotifications())
+        coordinator.restore(at: now)
+        XCTAssertEqual(coordinator.timers, [valid])
+        XCTAssertEqual(ClockTimerStore(defaults: defaults).load(), [valid])
+        XCTAssertEqual(defaults.data(forKey: key), original)
+    }
+
+    func testMixedTimersSurviveRepeatedRestartsWithoutShutdownOrTicks() throws {
+        let defaults = try isolatedDefaults()
+        var running = ClockTimer()
+        try running.start(at: now)
+        var paused = ClockTimer()
+        try paused.start(at: now)
+        paused.pause(at: now.addingTimeInterval(7))
+        var expired = ClockTimer()
+        expired.input = "10秒"
+        try expired.start(at: now)
+        ClockTimerStore(defaults: defaults).save([running, paused, expired])
+
+        for offset: TimeInterval in [10, 11, 65, 299] {
+            let date = now.addingTimeInterval(offset)
+            let scheduler = RecoveryNotifications()
+            let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: scheduler)
+            coordinator.restore(at: date)
+            XCTAssertEqual(coordinator.timers.map(\.id), [running.id, paused.id, expired.id])
+            XCTAssertEqual(coordinator.timers.map(\.state), [.running, .paused, .running])
+            XCTAssertEqual(coordinator.timers.map(\.isOvertime), [false, false, true])
+            XCTAssertEqual(coordinator.timers.map { $0.seconds(at: date) }, [300 - offset, 293, offset - 10])
+            XCTAssertEqual(scheduler.scheduledTimers, [running])
+            XCTAssertEqual(ClockTimerStore(defaults: defaults).load(), coordinator.timers)
+        }
+    }
+
+    func testRapidPauseResumeAndDeletionIgnoreStaleActions() throws {
+        let defaults = try isolatedDefaults()
+        let scheduler = RecoveryNotifications()
+        let coordinator = TimerCoordinator(store: ClockTimerStore(defaults: defaults), notifications: scheduler)
+        let id = try XCTUnwrap(coordinator.add())
+        coordinator.primaryAction(id, at: now)
+        for _ in 0..<10 {
+            coordinator.primaryAction(id, at: now)
+            XCTAssertEqual(coordinator.timers.first?.state, .paused)
+            coordinator.primaryAction(id, at: now)
+            XCTAssertEqual(coordinator.timers.first?.deadline, now.addingTimeInterval(300))
+        }
+        coordinator.remove(id)
+        coordinator.primaryAction(id, at: now)
+        coordinator.tick(at: now.addingTimeInterval(301))
+        XCTAssertEqual(scheduler.canceled, Array(repeating: id, count: 11))
+        XCTAssertEqual(scheduler.scheduled, Array(repeating: id, count: 11))
+        XCTAssertEqual(Set(scheduler.scheduledTimers.compactMap(\.notificationOccurrenceID)).count, 11)
+        XCTAssertTrue(coordinator.timers.isEmpty)
+        XCTAssertTrue(ClockTimerStore(defaults: defaults).load().isEmpty)
+    }
 
     func testLiveClockJumpAndRelaunchScheduleCorrectRemainingTime() throws {
         let suite = "FloatingClock.recovery.\(UUID())"
