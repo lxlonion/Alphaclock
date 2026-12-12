@@ -1,4 +1,4 @@
-# FloatingClock · 漂浮时钟
+# Alphaclock
 
 一款使用 **Swift + AppKit** 编写的 macOS 原生桌面指针时钟。圆角方形表盘可以自由拖动、悬浮置顶，支持透明度、鼠标穿透、Comic Sans MS 分钟大字、最多三组计时，以及独立的高级设置窗口。
 
@@ -53,13 +53,13 @@ swift --version
 如果尚未安装 Command Line Tools，可先执行 `xcode-select --install`，完成系统安装提示后再继续。
 
 ```sh
-git clone https://github.com/lxlonion/FloatingClock.git
-cd FloatingClock
+git clone https://github.com/lxlonion/Alphaclock.git
+cd Alphaclock
 bash scripts/build.sh
-open dist/FloatingClock.app
+open dist/Alphaclock.app
 ```
 
-构建后的应用位于 `dist/FloatingClock.app`。运行已构建的应用不需要再启动 Swift、Python 或其他后台服务。
+构建后的应用位于 `dist/Alphaclock.app`。运行已构建的应用不需要再启动 Swift、Python 或其他后台服务。
 
 也可以双击项目根目录的 **启动时钟.command**：已有应用时直接启动；没有构建产物时先执行构建。
 
@@ -82,7 +82,7 @@ open dist/FloatingClock.app
 菜单栏保留一组常用操作：
 
 ```text
-漂浮时钟
+Alphaclock
 ├── 整体透明度
 ├── 分层透明度（默认收起）
 │   ├── 信息元素透明度
@@ -93,7 +93,7 @@ open dist/FloatingClock.app
 ├── 锁定位置（鼠标穿透）
 ├── 高级设置…
 ├── 移回当前屏幕
-└── 退出漂浮时钟
+└── 退出 Alphaclock
 ```
 
 表盘样式、外观、尺寸和分钟大字参数都已迁移到 **高级设置…**，避免菜单层级过深。
@@ -175,7 +175,7 @@ open dist/FloatingClock.app
 
 例如，`＋00分02秒 → ＋00分01秒 → −00分00秒 → −00分01秒`。负数表示已经超过设定时间多久，直到停止或删除；停止后可继续累计。到点提醒同样会在到点后进入超时计时。到点时间使用与时长相同的两个数字框，小时范围为 00～23，分钟为 00～59。小时输入两位后，光标自动跳到分钟框并选中原值，连续键入 `1930` 即可设置 19 点 30 分，也支持直接粘贴四位数字，无需输入冒号或用鼠标切换。切换到“到点时间”默认预填下一分钟并选中小时框，输入与按钮在计时行的圆角矩形内垂直居中；开始计时以最终填写的时刻为准，例如 18:34 设置 18:40，剩余 6 分钟。
 
-倒计时开始时，macOS 会请求通知权限，请允许“漂浮时钟”发送通知。拒绝或安排失败时，计时区会显示提示；可到 **系统设置 → 通知 → 漂浮时钟** 开启。通知是否显示横幅和声音也受系统通知设置、专注模式影响。
+倒计时开始时，macOS 会请求通知权限，请允许“Alphaclock”发送通知。拒绝或安排失败时，计时区会显示提示；可到 **系统设置 → 通知 → Alphaclock** 开启。通知是否显示横幅和声音也受系统通知设置、专注模式影响。
 
 锁定后，计时区保持显示并穿透鼠标，计时继续；通过“＋”或菜单栏解锁后可停止或删除。计时状态自动保存，重新启动后按时间恢复；退出应用时已安排的倒计时通知仍交给系统处理。
 
@@ -334,7 +334,7 @@ flowchart LR
 ## 项目结构
 
 ```text
-FloatingClock/
+Alphaclock/
 ├── Package.swift
 ├── README.md
 ├── Sources/
@@ -347,7 +347,7 @@ FloatingClock/
 │   │   ├── ClockTimer.swift             # 计时状态、输入解析、格式与保存
 │   │   ├── TimerAttachmentLayout.swift   # 计时区上下展开布局
 │   │   └── QuickAccessLayout.swift      # 加号入口的自动换角与尺寸
-│   └── FloatingClock/
+│   └── Alphaclock/
 │       ├── main.swift                  # 应用启动
 │       ├── AppDelegate.swift           # 应用生命周期和状态协调
 │       ├── ClockPanel.swift            # 漂浮窗口、穿透、显示与隐藏
@@ -392,13 +392,13 @@ FloatingClock/
 bash scripts/build.sh
 ```
 
-构建脚本将缓存放在工程的 `.build/` 下，产物放在 `dist/FloatingClock.app`。可以用环境变量指定其他输出目录，例如在不覆盖已安装时钟的情况下构建：
+构建脚本将缓存放在工程的 `.build/` 下，产物放在 `dist/Alphaclock.app`。可以用环境变量指定其他输出目录，例如在不覆盖已安装时钟的情况下构建：
 
 ```sh
-FLOATING_CLOCK_OUTPUT_DIR="$PWD/work/test-build" bash scripts/build.sh
+ALPHACLOCK_OUTPUT_DIR="$PWD/work/test-build" bash scripts/build.sh
 ```
 
-`FLOATING_CLOCK_BUILD_DIR` 可以另外指定 Swift 构建缓存目录。
+`ALPHACLOCK_BUILD_DIR` 可以另外指定 Swift 构建缓存目录。
 
 ### 运行测试
 
@@ -411,7 +411,7 @@ bash scripts/dev.sh --live-display-test "$PWD/work/live-display-check"
 
 `scripts/test.sh` 运行 XCTest、跨进程通知测试和开发命令的参数测试。原生集成检查和实窗检查需要可用的 macOS 图形会话。实窗检查还需要 WindowServer 返回窗口图像。原生集成检查将 JSON 写到标准输出，实窗检查将 PNG 和 `live-display.json` 写入指定目录。
 
-开发工具编译同一份 AppKit 界面代码，产物位于 `.build/development/FloatingClockDevelopment`，可通过 `FLOATING_CLOCK_BUILD_DIR` 调整缓存根目录。每次接受一个开发命令。缺少路径、多余参数或未知命令会显示用法并以状态码 64 退出。
+开发工具编译同一份 AppKit 界面代码，产物位于 `.build/development/AlphaclockDevelopment`，可通过 `ALPHACLOCK_BUILD_DIR` 调整缓存根目录。每次接受一个开发命令。缺少路径、多余参数或未知命令会显示用法并以状态码 64 退出。
 
 原生检查会短暂显示测试窗口，使用独立的临时 UserDefaults 域，完成后清理测试偏好；不会写入用户实际的时钟设置。通知调度使用替代实现验证安排、取消和延迟回调，不会在测试中请求系统通知授权。
 

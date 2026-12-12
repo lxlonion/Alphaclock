@@ -15,7 +15,7 @@ swiftc -emit-library -emit-module -module-name ClockCore \
     "$PROJECT_DIR"/Sources/ClockCore/*.swift -emit-module-path "$TEMP_DIR/ClockCore.swiftmodule" \
     -o "$TEMP_DIR/libClockCore.dylib"
 swiftc -I "$TEMP_DIR" -L "$TEMP_DIR" -lClockCore -Xlinker -rpath -Xlinker "$TEMP_DIR" \
-    "$PROJECT_DIR/Sources/FloatingClock/TimerCoordinator.swift" "$PROJECT_DIR/Tests/NotificationProcessChecks/main.swift" -o "$TEMP_DIR/check"
+    "$PROJECT_DIR/Sources/Alphaclock/TimerCoordinator.swift" "$PROJECT_DIR/Tests/NotificationProcessChecks/main.swift" -o "$TEMP_DIR/check"
 for scenario in pause delete keep unindexed-pause unindexed-delete observed-pause observed-delete \
     duration-reanchor target-adopt same-delivered new-same-time new-next-day delete-delivered; do
     archive="$TEMP_DIR/$scenario.plist"

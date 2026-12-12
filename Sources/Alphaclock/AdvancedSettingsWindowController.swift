@@ -266,7 +266,7 @@ final class AdvancedSettingsWindowController: NSWindowController, NSWindowDelega
         self.settings = settings.normalized()
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 620),
                               styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "漂浮时钟 · 高级设置"
+        window.title = "Alphaclock · 高级设置"
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         super.init(window: window)

@@ -264,7 +264,7 @@ enum RuntimeChecks {
                   store.load().origin == StoredPoint(x: panel.clockScreenFrame.minX, y: panel.clockScreenFrame.minY),
                   "menu screen recovery brings the clock into view at the saved dial origin")
         } else { check(false, "screen recovery menu item exists") }
-        if let index = controller.menu.items.firstIndex(where: { $0.title == "退出漂浮时钟" }) {
+        if let index = controller.menu.items.firstIndex(where: { $0.title == "退出 Alphaclock" }) {
             controller.menu.performActionForItem(at: index)
             check(quitRequests == 1, "menu quit invokes its callback without terminating the test")
         } else { check(false, "menu quit exists") }
@@ -279,7 +279,7 @@ enum RuntimeChecks {
               "only the transparency sliders omit endpoint descriptions")
         check(!settingsLabels.contains("显示时钟") && controller.menu.item(withTitle: "显示时钟") == nil,
               "advanced settings and the status menu omit the clock visibility toggle")
-        check(!settingsLabels.contains("高级设置") && !settingsLabels.contains("退出漂浮时钟"),
+        check(!settingsLabels.contains("高级设置") && !settingsLabels.contains("退出 Alphaclock"),
               "settings body has no duplicate heading or quit control")
 
         let sizeSlider = advanced.faceSizeRow.slider

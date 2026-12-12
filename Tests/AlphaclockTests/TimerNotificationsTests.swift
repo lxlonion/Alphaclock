@@ -1,7 +1,7 @@
 import XCTest
 import ClockCore
 import UserNotifications
-@testable import FloatingClock
+@testable import Alphaclock
 
 private final class FakeNotificationCenter: TimerNotificationCenter {
     var requests: [String: UNNotificationRequest] = [:]

@@ -1,7 +1,7 @@
 import AppKit
 import ClockCore
 import XCTest
-@testable import FloatingClock
+@testable import Alphaclock
 
 private final class RefreshClock {
     let start = Date(timeIntervalSince1970: 1_800_000_000)

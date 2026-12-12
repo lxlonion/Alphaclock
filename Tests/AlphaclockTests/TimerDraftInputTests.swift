@@ -1,7 +1,7 @@
 import AppKit
 import XCTest
 import ClockCore
-@testable import FloatingClock
+@testable import Alphaclock
 
 private final class DraftNotifications: TimerNotificationScheduling {
     private(set) var scheduled: [ClockTimer] = []

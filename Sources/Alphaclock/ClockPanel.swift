@@ -45,7 +45,7 @@ final class ClockPanel: NSPanel, NSWindowDelegate {
         let clamped = ClockLayout.clampedOrigin(origin, size: side, screens: visibleFrames)
         super.init(contentRect: CGRect(origin: clamped, size: CGSize(width: side, height: side)),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        title = "漂浮时钟"
+        title = "Alphaclock"
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false

@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 import XCTest
 import ClockCore
-@testable import FloatingClock
+@testable import Alphaclock
 
 final class NativeSliderLayoutTests: XCTestCase {
     func testGlassFeedbackIsLimitedToTransparencyAndNumeralOpacity() {

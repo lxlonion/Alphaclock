@@ -307,7 +307,7 @@ final class TimerNotifications: NSObject, TimerNotificationScheduling, UNUserNot
             DispatchQueue.main.async {
                 guard let self, self.generations[timer.id] == generation else { return }
                 guard granted, error == nil else {
-                    self.complete(schedule, generation: generation, message: "通知未开启，请在系统设置的「通知」中允许漂浮时钟。")
+                    self.complete(schedule, generation: generation, message: "通知未开启，请在系统设置的「通知」中允许 Alphaclock。")
                     return
                 }
                 if schedule.isRecovery {

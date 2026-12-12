@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>FloatingClock</string>
+    <key>CFBundleExecutable</key><string>Alphaclock</string>
     <key>CFBundleIdentifier</key><string>local.lian.FloatingClock</string>
-    <key>CFBundleName</key><string>FloatingClock</string>
-    <key>CFBundleDisplayName</key><string>漂浮时钟</string>
+    <key>CFBundleName</key><string>Alphaclock</string>
+    <key>CFBundleDisplayName</key><string>Alphaclock</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.5.9</string>
     <key>CFBundleVersion</key><string>16</string>
@@ -15,6 +15,6 @@
     <key>LSMultipleInstancesProhibited</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSHumanReadableCopyright</key><string>FloatingClock · 2026</string>
+    <key>NSHumanReadableCopyright</key><string>Alphaclock · 2026</string>
 </dict>
 </plist>

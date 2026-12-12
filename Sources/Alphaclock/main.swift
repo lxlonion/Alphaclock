@@ -3,7 +3,7 @@ import AppKit
 guard !CommandLine.arguments.dropFirst().contains(where: {
     $0.hasPrefix("--") && $0 != SliderGlassFeedback.strongPreviewOption
 }) else {
-    fputs("FloatingClock received an unsupported option. Run scripts/dev.sh for development commands.\n", stderr)
+    fputs("Alphaclock received an unsupported option. Run scripts/dev.sh for development commands.\n", stderr)
     exit(EX_USAGE)
 }
 

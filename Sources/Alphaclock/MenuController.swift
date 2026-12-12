@@ -102,11 +102,11 @@ final class MenuController: NSObject, NSMenuDelegate {
         }
         if includeStatusItem {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            let image = NSImage(systemSymbolName: "clock", accessibilityDescription: "漂浮时钟设置")
+            let image = NSImage(systemSymbolName: "clock", accessibilityDescription: "Alphaclock 设置")
             image?.isTemplate = true
             item.button?.image = image
-            item.button?.toolTip = "漂浮时钟 · 设置"
-            item.button?.setAccessibilityLabel("漂浮时钟设置")
+            item.button?.toolTip = "Alphaclock · 设置"
+            item.button?.setAccessibilityLabel("Alphaclock 设置")
             item.menu = menu
             statusItem = item
         }
@@ -149,7 +149,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(makeItem("移回当前屏幕", action: #selector(moveToCurrentScreen)))
         menu.addItem(.separator())
-        let quit = makeItem("退出漂浮时钟", action: #selector(quitApp))
+        let quit = makeItem("退出 Alphaclock", action: #selector(quitApp))
         quit.keyEquivalent = "q"
         menu.addItem(quit)
     }

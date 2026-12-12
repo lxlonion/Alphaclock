@@ -18,4 +18,4 @@ jobs:
       - name: Build application
         run: bash scripts/build.sh
       - name: Verify application signature
-        run: codesign --verify --deep --strict dist/FloatingClock.app
+        run: codesign --verify --deep --strict dist/Alphaclock.app

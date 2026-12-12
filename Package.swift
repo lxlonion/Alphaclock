@@ -2,13 +2,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "FloatingClock",
+    name: "Alphaclock",
     platforms: [.macOS(.v13)],
-    products: [.executable(name: "FloatingClock", targets: ["FloatingClock"])],
+    products: [.executable(name: "Alphaclock", targets: ["Alphaclock"])],
     targets: [
         .target(name: "ClockCore"),
-        .executableTarget(name: "FloatingClock", dependencies: ["ClockCore"]),
+        .executableTarget(name: "Alphaclock", dependencies: ["ClockCore"]),
         .testTarget(name: "ClockCoreTests", dependencies: ["ClockCore"]),
-        .testTarget(name: "FloatingClockTests", dependencies: ["FloatingClock", "ClockCore"])
+        .testTarget(name: "AlphaclockTests", dependencies: ["Alphaclock", "ClockCore"])
     ]
 )
