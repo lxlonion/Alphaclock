@@ -26,7 +26,10 @@ expect_usage_error 'Unknown development command: --unknown' --unknown
 expect_usage_error 'Unknown development command: previews' previews
 expect_usage_error 'Unexpected argument after --smoke-test' --smoke-test extra
 expect_usage_error 'Unexpected argument after --smoke-test' --smoke-test --live-display-test
-for command in --live-display-test --render-preview --render-timer-previews --render-documentation-previews \
+for invalid in 0 1 86401 2.5 +3 300s 9999999999999999999999; do
+    expect_usage_error '--endurance-test requires an integer' --endurance-test "$invalid"
+done
+for command in --endurance-test --live-display-test --render-preview --render-timer-previews --render-documentation-previews \
     --render-quick-previews --render-style-previews; do
     expect_usage_error "$command requires" "$command"
     expect_usage_error "$command requires" "$command" ''
